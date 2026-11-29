@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-CTL"
-#define	__IDENT__	"V.01-04ECO04"
-#define	__REV__		"01.04.04"
+#define	__IDENT__	"V.01-04ECO05"
+#define	__REV__		"01.04.05"
 
 /*
 **++
@@ -66,6 +66,9 @@
 **	25-NOV-2026	CLD	V.01-04ECO04 / REV: 01.04.04 - t2r$ctl_start(): s_ctl_path is copied by the known
 **				length of the path: __util$str2asc() looks for the NUL in up to 254 octets, sun_path has 108
 **				(-Wstringop-overread of GCC 14); no change of behaviour.
+**
+**	29-NOV-2026	CLD	V.01-04ECO05 / REV: 01.04.05 - s_ctl_putaz(): strlen() and a cut, was strnlen() with a bound
+**				of 512 - GCC (-O1 -fsanitize=address) warned -Wstringop-overread for a 7-octet literal.
 **--
 */
 
@@ -181,7 +184,9 @@ static inline void	s_ctl_putq (T2R$_CTL_ANS *a_ans, unsigned a_tag, uint64_t a_v
 
 static inline void	s_ctl_putaz (T2R$_CTL_ANS *a_ans, unsigned a_tag, const char *a_val)
 {
-	s_ctl_put(a_ans, a_tag, TAG$K_BBLOCK, a_val, (unsigned) strnlen( a_val, (T2R$K_CTL_RECMAX / 2)) );
+const size_t	l_len = strlen(a_val);
+
+	s_ctl_put(a_ans, a_tag, TAG$K_BBLOCK, a_val, (unsigned) ((l_len > (T2R$K_CTL_RECMAX / 2)) ? (T2R$K_CTL_RECMAX / 2) : l_len));
 }
 
 static inline void	s_ctl_putac (T2R$_CTL_ANS *a_ans, unsigned a_tag, const ASC *a_val)

@@ -1,6 +1,6 @@
 #define	__MODULE__	"MBUS-CTL"
-#define	__IDENT__	"V.01-04ECO08"
-#define	__REV__		"01.04.08"
+#define	__IDENT__	"V.01-04ECO09"
+#define	__REV__		"01.04.09"
 
 /*
 **++
@@ -59,6 +59,9 @@
 **				4294967295; an address is a.b.c.d with no leading zero in an octet (as inet_pton()), a port
 **				after ':' all digits, 1 to 65535. Now refused: a port with a sign or a blank ("1.2.3.4:+80",
 **				"1.2.3.4: 80" - strtoul() took them). A refused selector is told by CTLSELCOL with the column.
+**
+**	29-NOV-2026	CLD	V.01-04ECO09 / REV: 01.04.09 - s_get_num(): a number beyond the int range is cut to
+**				INT_MIN/INT_MAX, was (int) strtol() - 4294967297 wrapped into 1 second.
 **--
 */
 
@@ -73,6 +76,7 @@
 #include	<unistd.h>
 #include	<signal.h>
 #include	<time.h>
+#include	<limits.h>
 #include	<sys/types.h>
 #include	<sys/socket.h>
 #include	<sys/time.h>
@@ -1004,7 +1008,8 @@ static const ASC *	s_get_socket (
  *	a_qual:		The qualifier descriptor
  *
  *   RETURNS:
- *	the number
+ *	the number; a value beyond the range of an int is cut to INT_MIN/INT_MAX (a cast would wrap
+ *	4294967297 into 1)
  */
 static int	s_get_num (
 		CLI_CTX		*a_ctx,
@@ -1013,13 +1018,16 @@ static int	s_get_num (
 {
 ASC	l_val = {0};
 char	l_buf[ASC$K_SZ + 1];
+long	l_num;
 
 	if ( !(1 & __cli$get_value(a_ctx, a_qual, &l_val)) || !$ASCLEN(&l_val) )
 		l_val = a_qual->defval;
 
 	snprintf(l_buf, sizeof(l_buf), "%.*s", $ASC(&l_val));
+	l_num = strtol(l_buf, NULL, 0);
 
-	return	(int) strtol(l_buf, NULL, 0);
+	/* Not $MIN()/$MAX(): they cast to int, which is the wrap itself */
+	return	(l_num > INT_MAX) ? INT_MAX : (l_num < INT_MIN) ? INT_MIN : (int) l_num;
 }
 
 

@@ -15,6 +15,10 @@
 #   flow	- V.01-01ECO04: <flow> NONE, RTS/CTS, XON/XOFF (RAW) - the termios of the gateway's tty (a pty has no CTS
 #		  line: the handshake itself is not tested); a RAW client closed (a FIN) while an XOFF stops the pty
 #		  frees it (RAWSTALL; a real UART takes a page into its driver first) and the next session goes out; DSR/DTR, an unknown value, a number, RTS/CTS + rs485 and XON/XOFF under MODBUS are refused
+#   scan	- V.01-04ECO09: <bind> and <chars> by $SCAN_FAO (StarLet 1.9.1), the real gateway's /CHECK on one settings file per
+#		  value: the forms the old sscanf()/atoi() code took are taken with the same meaning (except the port with
+#		  leading zeros, misread before), the bad ones are refused with the column; a sign and a tail after the
+#		  last field were taken by the old code and are refused now on purpose
 #   settings	- V.01-03: a file with several mistakes - all are told with their lines (yaLIBCFG schema, CFG-E-...)
 #		  and the file is refused (CFGREJECT); names regardless of case, comments
 #   replug	- the device behind a symlink disappears (the pty master is closed) and comes back (a new pty): the busy
@@ -36,6 +40,8 @@
 #				X.01-04, CFG$M_FALLBACK): flow - DSR/DTR, HW, 1 run with NONE; settings - soft (the defaults,
 #				the good parts of <chars> kept, CHARSDEF, CFGDEFAULTS), bad (the errors refuse, the soft ones
 #				are CFG-W and are not counted), mode (no default: refused).
+#	29-NOV-2026	CLD	V.01-04ECO09: scan - the end-to-end group over <bind> and <chars> ($SCAN_FAO): 6 + 4 good, 15 + 17 refused values (42)
+#				(the idea and the value list of an independent attempt, RRL's branch scanfao-4895; the texts are ours).
 #
 import argparse, os, pty, random, select, socket, struct, subprocess, sys, tempfile, termios, threading, time, tty
 
@@ -44,7 +50,7 @@ ap.add_argument('--gw', default='./build/mbusgw-t2r')
 ap.add_argument('--port', type=int, default=5602)
 ap.add_argument('--secs', type=int, default=30)
 ap.add_argument('--lategd', type=int, default=100, help='late: <lategd> of the serial, msec (default 100: the 40 msec lateness of the slave + 60 msec)')
-ap.add_argument('test', choices=['icrnl', 'late', 'replug', 'rawreplug', 'gone', 'flow', 'settings', 'all'])
+ap.add_argument('test', choices=['icrnl', 'late', 'replug', 'rawreplug', 'gone', 'flow', 'settings', 'scan', 'all'])
 a = ap.parse_args()
 GW = os.path.abspath(a.gw)
 TMP = tempfile.mkdtemp(prefix='t2r_issues_')
@@ -637,7 +643,62 @@ serials = ( {{ device = "/dev/null"; chars = "19201, 7, X, 2"; flow = "HW"; iotm
     return res
 
 
-tests = {'icrnl': t_icrnl, 'late': t_late, 'replug': t_replug, 'rawreplug': t_rawreplug, 'gone': t_gone, 'flow': t_flow, 'settings': t_settings}
+def t_scan():
+    """V.01-04ECO08: <bind> (an error, the file is refused) and <chars> (a warning, the defaults) by $SCAN_FAO; the real /CHECK, one file per case."""
+    def check(name, bind, chars):
+        conf = os.path.join(TMP, f'scan_{name}.conf')
+        open(conf, 'w').write(f'listeners = ( {{ bind = "{bind}"; target = "/dev/null"; }} );\n'
+                              f'serials = ( {{ device = "/dev/null"; chars = "{chars}"; }} );\n')
+        p = subprocess.run([GW, '/settings=' + conf, '/check', '/control=NONE'], capture_output=True, text=True, timeout=10)
+        return p.returncode, p.stdout + p.stderr
+
+    res = True
+    # What the old sscanf()/atoi() code took stays taken, with its meaning (lower case "tcp:", a leading zero of the stop bits).
+    # Two ports with leading zeros were MISREAD or refused by the old code (%7[0-9] cut the digits) and are fixed on purpose.
+    good_bind = [('TCP:127.0.0.1:5502', 'TCP:127.0.0.1:5502'), ('tcp:0.0.0.0:5502', 'TCP:0.0.0.0:5502'),
+                 ('TCP:10.1.2.3:1', 'TCP:10.1.2.3:1'), ('TCP:255.255.255.255:65535', 'TCP:255.255.255.255:65535'),
+                 ('TCP:0.0.0.0:00000502', 'TCP:0.0.0.0:502'),	# MISREAD by the old %7[0-9]: 00000502 was 50
+                 ('TCP:0.0.0.0:000000000000000000000000502', 'TCP:0.0.0.0:502')]	# the old code refused it (port 0)
+    for i, (bind, net) in enumerate(good_bind):
+        rc, out = check(f'gbind{i}', bind, '9600,8,N,1')
+        res &= report(f'scan/bind-good {bind}', rc == 0 and f'Net: <{net}>' in out and 'CHECKOK' in out and 'CFG-' not in out,
+                      f'exit {rc}, Net: <{net}> {f"Net: <{net}>" in out}')
+    bad_bind = [('TCP:0.0.0.0:502xyz', 'column 16 of the value: junk at the end'), ('TUP:0.0.0.0:502', 'column 2 of the value: unexpected character'),
+                ('TCP:0.0.0.0:0', 'port 0 is out of range 1..65535'), ('TCP:0.0.0.0:65536', 'port 65536 is out of range 1..65535'),
+                ('TCP:0.0.0.0:99999999999999999999', 'column 13 of the value: number too large'),
+                ('TCP:0.0.0.0:+502', 'column 13 of the value: malformed field'),
+                ('TCP:0.0.0.0:', 'column 13 of the value: too short'), ('TCP:0.0.0.0', 'column 12 of the value: too short'),
+                ('TCP:10.0.0.010:502', 'column 12 of the value: malformed field'), ('TCP:10.0.0.256:502', 'column 12 of the value: malformed field'),
+                ('TCP:10.0.0:502', 'column 11 of the value: malformed field'), ('TCPX:0.0.0.0:502', 'column 4 of the value: unexpected character'),
+                ('UDP:0.0.0.0:502', 'UDP is not implemented'), ('udp:0.0.0.0:502', 'UDP is not implemented'),
+                ('UDP:', 'UDP is not implemented')]
+    for i, (bind, why) in enumerate(bad_bind):
+        rc, out = check(f'bbind{i}', bind, '9600,8,N,1')
+        ok = rc != 0 and any('CFG-E-CHECK' in l and 'listeners.[0].bind' in l and why in l for l in out.splitlines()) and 'CFGREJECT' in out
+        res &= report(f'scan/bind-bad {bind}', ok, f'exit {rc}, "{why}" {why in out}')
+    good_chars = [('9600,8,N,1', '9600, 8, N, 1'), ('115200, 8, e, 2', '115200, 8, E, 2'), ('19200,08,O,1', '19200, 8, O, 1'),
+                  ('0019200,7,n,02', '19200, 7, N, 2')]
+    for i, (chars, want) in enumerate(good_chars):
+        rc, out = check(f'gchars{i}', 'TCP:127.0.0.1:5502', chars)
+        res &= report(f'scan/chars-good {chars}', rc == 0 and f'Chars: <{want}>' in out and 'CFG-' not in out and 'CHARSDEF' not in out,
+                      f'exit {rc}, Chars: <{want}> {f"Chars: <{want}>" in out}')
+    bad_chars = [('4294976896,8,N,1', 'column 1 of the value: number too large'),	# the old %d took it as 9600
+                 ('99999999999999999999,8,N,1', 'column 1 of the value: number too large'), ('4000001,8,N,1', 'speed 4000001 is out of range'),
+                 ('9600,256,N,1', 'data bits 256 is out of range 5..8'), ('9600,9,N,1', 'data bits 9 is out of range'),
+                 ('9600,8,N,256', 'stop bits 256 is out of range 1..2'), ('9600,8,N,3', 'stop bits 3 is out of range'),
+                 ('9600,8,N,1junk', 'column 11 of the value: junk at the end'), ('9600,8,N,1,', 'column 11 of the value: junk at the end'),
+                 ('+9600,8,N,1', 'column 1 of the value: malformed field'), ('-9600,8,N,1', 'column 1 of the value: malformed field'),
+                 ('9600,8,NN,1', 'column 9 of the value: unexpected character'), ('9600,8,,1', 'column 9 of the value: unexpected character'),
+                 ('9600,8,X,1', "parity 'X' is unknown"), ('9600,8,N', 'column 9 of the value: too short'),
+                 ('9600;8;N;1', 'column 5 of the value: unexpected character'), ('19201,8,N,1', 'speed 19201 is not a line rate')]
+    for i, (chars, why) in enumerate(bad_chars):
+        rc, out = check(f'bchars{i}', 'TCP:127.0.0.1:5502', chars)
+        ok = rc == 0 and any('CFG-W-CHECK' in l and 'serials.[device="/dev/null"].chars' in l and why in l for l in out.splitlines()) and 'CHARSDEF' in out and 'CHECKOK' in out
+        res &= report(f'scan/chars-bad {chars}', ok, f'exit {rc}, "{why}" {why in out}')
+    return res
+
+
+tests = {'icrnl': t_icrnl, 'late': t_late, 'replug': t_replug, 'rawreplug': t_rawreplug, 'gone': t_gone, 'flow': t_flow, 'settings': t_settings, 'scan': t_scan}
 rc = all([tests[t]() for t in (tests if a.test == 'all' else [a.test])])
 print(f'logs in {TMP}')
 sys.exit(0 if rc else 1)

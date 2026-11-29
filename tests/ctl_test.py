@@ -25,6 +25,7 @@
 #				the socat test is gone (no text protocol), proto checks the PDU framing.
 #	29-NOV-2026	CLD	V.01-04ECO08: a selector refused by $SCAN_FAO is CTLSELCOL with the column (was CTLBADSEL);
 #				a port with a sign is refused.
+#	29-NOV-2026	CLD	V.01-04ECO09: cont - /CONTINUOUS=4294967297 is cut to INT_MAX, not wrapped to 1 (TheWorks 48-116).
 #
 import argparse, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, tty
 
@@ -383,6 +384,17 @@ def t_cont():
         out, _ = p.communicate()
     frames = out.count('Connections of the MODBUS gateway')
     check('cont /cont=1 redraws until Ctrl-C', p.returncode == 0 and frames >= 3, f'rc {p.returncode}, {frames} frames')
+    # a number beyond the int range is cut, not wrapped: 4294967297 was 1 second (TheWorks 48-116)
+    p = subprocess.Popen([CTL, 'sho', 'conn', '/cont=4294967297', '/socket=' + gw.sock], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    time.sleep(2.5)
+    p.send_signal(signal.SIGINT)
+    try:
+        out, _ = p.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, _ = p.communicate()
+    frames = out.count('Connections of the MODBUS gateway')
+    check('cont /cont=4294967297 is cut to INT_MAX, not wrapped to 1', p.returncode == 0 and frames == 1 and 'every 2147483647 sec' in out, f'rc {p.returncode}, {frames} frames, {out[-120:]!r}')
     # bare /CONTINUOUS (the default interval), the gateway goes away under it: it waits, does not exit
     p = subprocess.Popen([CTL, 'sho', 'conn', '/continuous', '/socket=' + gw.sock], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     time.sleep(1)
