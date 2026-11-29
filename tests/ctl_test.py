@@ -23,6 +23,8 @@
 #	06-NOV-2026	CLD	V.01-01: Initial revision.
 #	07-NOV-2026	CLD	V.01-01: The control channel speaks AVProto TLV: request() builds and parses the PDUs,
 #				the socat test is gone (no text protocol), proto checks the PDU framing.
+#	29-NOV-2026	CLD	V.01-04ECO08: a selector refused by $SCAN_FAO is CTLSELCOL with the column (was CTLBADSEL);
+#				a port with a sign is refused.
 #
 import argparse, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, tty
 
@@ -410,7 +412,9 @@ def t_reset():
     rc, out = ctl('reset', 'conn', '/socket=' + gw.sock)
     check('reset without a selector: CTLBADSEL', rc == 1 and 'CTLBADSEL' in out, out)
     rc, out = ctl('reset', 'conn', '1.2.3', '/socket=' + gw.sock)
-    check('reset bad address: CTLBADSEL', rc == 1 and 'CTLBADSEL' in out, out)
+    check('reset bad address: CTLSELCOL at column 6', rc == 1 and 'CTLSELCOL' in out and 'column 6' in out, out)
+    rc, out = ctl('reset', 'conn', '127.0.0.1:+80', '/socket=' + gw.sock)
+    check('reset bad port (a sign): CTLSELCOL at column 11', rc == 1 and 'CTLSELCOL' in out and 'column 11' in out, out)
     rc, out = ctl('reset', 'conn', '127.0.0.1', '/socket=' + gw.sock)
     check('reset conn <addr> (2 left)', rc == 0 and '2 connection(s) reset' in out and cs[2].closed() and cs[3].closed(), out)
     cs = [Client(port) for _ in range(3)]

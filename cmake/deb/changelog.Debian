@@ -1,3 +1,13 @@
+mbusgw-t2r (1.4.8-1) unstable; urgency=medium
+
+  * V.01-04ECO08: the chars and bind settings and the connection selector of
+    mbus-ctl RESET CONNECTIONS are parsed by $SCAN_FAO of StarLet 1.9.1: a
+    sign, trailing junk, an overflowing number and a protocol word other than
+    TCP/UDP are refused now, with the column; a port of more than 7 digits is
+    read in full ("00000502" was port 50). StarLet 1.9.1 or newer is needed.
+
+ -- StarLet Squad <zator@yandex.ru>  Sun, 29 Nov 2026 12:00:00 +0000
+
 mbusgw-t2r (1.4.7-1) unstable; urgency=medium
 
   * V.01-04ECO07: RAW with RTS/CTS on a USB serial port: the waits for CTS at

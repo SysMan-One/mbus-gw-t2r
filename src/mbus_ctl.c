@@ -1,6 +1,6 @@
 #define	__MODULE__	"MBUS-CTL"
-#define	__IDENT__	"V.01-04"
-#define	__REV__		"01.04.00"
+#define	__IDENT__	"V.01-04ECO08"
+#define	__REV__		"01.04.08"
 
 /*
 **++
@@ -53,6 +53,12 @@
 **
 **	23-NOV-2026	CLD	V.01-04 / REV: 01.04.00 - RRL: the product version V.01-04 (package 1.4.0), no code
 **				change in this module.
+**
+**	29-NOV-2026	CLD	V.01-04ECO08 / REV: 01.04.08 - The connection selector of RESET CONNECTIONS is parsed by
+**				$SCAN_FAO of StarLet 1.9.1 (was strtoul() and inet_pton()): an id is all digits, 1 to
+**				4294967295; an address is a.b.c.d with no leading zero in an octet (as inet_pton()), a port
+**				after ':' all digits, 1 to 65535. Now refused: a port with a sign or a blank ("1.2.3.4:+80",
+**				"1.2.3.4: 80" - strtoul() took them). A refused selector is told by CTLSELCOL with the column.
 **--
 */
 
@@ -108,6 +114,14 @@ static	EMSG_RECORD_DESC __t2r_msgs_desc__  = {
 #define	MBUS$K_CONT_DEF		"2"						/* /CONTINUOUS default, seconds			*/
 #define	MBUS$K_WAIT_DEF		"30"						/* RESTART /WAIT default, seconds		*/
 #define	MBUS$K_TLVHDR		4						/* w_tag + w_len of a TLV			*/
+
+/*
+ * The connection selector of RESET CONNECTIONS, read by $SCAN_FAO (StarLet 1.9.1): strict - no sign, no blank, every
+ * digit counted, the whole selector consumed; an address octet has no leading zero (as inet_pton())
+ */
+#define	MBUS$K_SCAN_ID		"!UL{1,4294967295}"				/* <id>						*/
+#define	MBUS$K_SCAN_ADDR	"!%I!+"						/* <a.b.c.d>, then nothing or ":<port>"		*/
+#define	MBUS$K_SCAN_PORT	":!UW{#,#}"					/* :<port>, T2R$K_PORT_MIN..T2R$K_PORT_MAX	*/
 
 static volatile sig_atomic_t	s_exit_flag;					/* Ctrl-C: stop /CONTINUOUS			*/
 static	uint32_t		s_seq;						/* u_seq of the next request			*/
@@ -1137,20 +1151,17 @@ static int	s_act_show_gw (CLI_CTX *a_ctx, void *a_arg)
  *	a_req:		The request: ALL, ID, or ADDR [PORT]
  *
  *   RETURNS:
- *	STS$K_SUCCESS, T2R$__CTLBADSEL (signalled)
+ *	STS$K_SUCCESS, T2R$__CTLSELCOL (signalled, with the column)
  */
 static int	s_put_selector (
 	const	char		*a_sel,
 		MBUS$_REQ	*a_req
 		)
 {
-char	l_ip[INET_ADDRSTRLEN], *l_end;
-const char	*l_colon;
-unsigned long	l_val;
 uint32_t	l_l;
 uint16_t	l_w;
-size_t	l_len;
-struct in_addr	l_addr;
+uint8_t		l_oct[4];
+size_t	l_len = strlen(a_sel), l_pos = 0, l_ppos = 0;
 
 	if ( !strcasecmp(a_sel, "ALL") )
 		{
@@ -1160,41 +1171,25 @@ struct in_addr	l_addr;
 
 	if ( isdigit((unsigned char) *a_sel) && !strchr(a_sel, '.') )		/* A connection id */
 		{
-		errno = 0;
-		l_val = strtoul(a_sel, &l_end, 10);
-
-		if ( errno || *l_end || !l_val || (l_val > UINT32_MAX) )
-			return	$PUTMSG_FAO(T2R$__CTLBADSEL, a_sel);
-
-		l_l = (uint32_t) l_val;
+		if ( !(1 & $SCAN_FAO(MBUS$K_SCAN_ID, a_sel, l_len, &l_pos, $U32(&l_l))) )
+			return	$PUTMSG_FAO(T2R$__CTLSELCOL, a_sel, (unsigned) l_pos + 1);
 
 		return	__tlv$put(&a_req->pdu, sizeof(MBUS$_REQ), T2R$K_CTL_TAG_ID, TAG$K_LONGWORD, &l_l, sizeof(l_l));
 		}
 
 	/* a.b.c.d or a.b.c.d:port */
-	l_len = (l_colon = strchr(a_sel, ':')) ? (size_t) (l_colon - a_sel) : strlen(a_sel);
+	if ( !(1 & $SCAN_FAO(MBUS$K_SCAN_ADDR, a_sel, l_len, &l_pos, $U8(l_oct))) )
+		return	$PUTMSG_FAO(T2R$__CTLSELCOL, a_sel, (unsigned) l_pos + 1);
 
-	if ( l_len >= sizeof(l_ip) )
-		return	$PUTMSG_FAO(T2R$__CTLBADSEL, a_sel);
+	if ( (l_pos < l_len) && !(1 & $SCAN_FAO(MBUS$K_SCAN_PORT, a_sel + l_pos, l_len - l_pos, &l_ppos, T2R$K_PORT_MIN, T2R$K_PORT_MAX, $U16(&l_w))) )
+		return	$PUTMSG_FAO(T2R$__CTLSELCOL, a_sel, (unsigned) (l_pos + l_ppos) + 1);
 
-	memcpy(l_ip, a_sel, l_len);
-	l_ip[l_len] = '\0';
-
-	if ( 1 != inet_pton(AF_INET, l_ip, &l_addr) )
-		return	$PUTMSG_FAO(T2R$__CTLBADSEL, a_sel);
-
-	l_l = ntohl(l_addr.s_addr);
+	/* The host order, a << 24 | b << 16 | c << 8 | d - as ntohl() of the address */
+	l_l = ((uint32_t) l_oct[0] << 24) | ((uint32_t) l_oct[1] << 16) | ((uint32_t) l_oct[2] << 8) | l_oct[3];
 	__tlv$put(&a_req->pdu, sizeof(MBUS$_REQ), T2R$K_CTL_TAG_ADDR, TAG$K_LONGWORD, &l_l, sizeof(l_l));
 
-	if ( !l_colon )
+	if ( l_pos == l_len )
 		return	STS$K_SUCCESS;
-
-	l_val = strtoul(l_colon + 1, &l_end, 10);
-
-	if ( *l_end || !$ISINRANGE(l_val, T2R$K_PORT_MIN, T2R$K_PORT_MAX) )
-		return	$PUTMSG_FAO(T2R$__CTLBADSEL, a_sel);
-
-	l_w = (uint16_t) l_val;
 
 	return	__tlv$put(&a_req->pdu, sizeof(MBUS$_REQ), T2R$K_CTL_TAG_PORT, TAG$K_WORD, &l_w, sizeof(l_w));
 }

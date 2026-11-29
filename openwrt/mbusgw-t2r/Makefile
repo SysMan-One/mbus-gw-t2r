@@ -21,6 +21,7 @@
 #
 #	06-NOV-2026	CLD	V.01-01: the package carries the control utility /usr/sbin/mbus-ctl too.
 #	22-NOV-2026	CLD	V.01-03: yaLIBCFG (../yalibcfg) instead of libconfig (../libconfig-static is gone).
+#	29-NOV-2026	CLD	V.01-04ECO08: -DT2R_TESTS=OFF - the CTest tests are not for a cross build (tests/ is not copied).
 #--
 
 include $(TOPDIR)/rules.mk
@@ -40,6 +41,8 @@ PKG_INSTALL:=1
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
+
+CMAKE_OPTIONS += -DT2R_TESTS=OFF
 
 define Package/mbusgw-t2r
   SECTION:=net

@@ -100,6 +100,8 @@
 #
 #	26-NOV-2026	CLD	V.01-04ECO07: 3.1 "A device with the DTR/DSR handshake" - the cable for flow = "RTS/CTS"
 #				(dia_dtrdsr()); the flow row and the TXDRAINTMO row point to it.
+#
+#	29-NOV-2026	CLD	V.01-04ECO08: the version on the cover and the package names 1.4.8; the code CTLSELCOL.
 #--
 import sys
 
@@ -130,7 +132,7 @@ pdfmetrics.registerFont(TTFont('MonoB',   FDIR + 'DejaVuSansMono-Bold.ttf'))
 PAGE_W, PAGE_H = A4
 LM, RM, TM, BM = 25*mm, 22*mm, 22*mm, 22*mm
 
-VERSION   = 'V.01-04ECO07'
+VERSION   = 'V.01-04ECO08'
 PUBDATE_EN = 'November 2026'
 PUBDATE_RU = 'Ноябрь 2026'
 ORG       = 'NaPi World & StarLet Squad collaboration'
@@ -834,8 +836,8 @@ def s_pack_en ():
 		   '<font face="Mono">/etc/openwrt_release</font>): <font face="Mono">.ipk</font> for OpenWrt '
 		   '24.10, <font face="Mono">.apk</font> for OpenWrt 25.12. The package needs nothing else, the '
 		   'router needs no network:'),
-		 C('# opkg install ./mbusgw-t2r_1.4.7-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.7-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.4.8-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.8-*_mipsel_24kc.apk'),
 		 P('The files are at other places than on Debian: the program is '
 		   '<font face="Mono">/usr/sbin/mbusgw-t2r</font>, the settings file is '
 		   '<font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. The service is switched '
@@ -1098,6 +1100,7 @@ def s_pack_en ():
 			('CTLNOBACK', 'W', 'The gateway has not answered after the restart in time; read its log.'),
 			('CTLRESETN', 'S', 'mbus-ctl reset connection has disconnected this many clients.'),
 			('CTLBADSEL', 'E', 'mbus-ctl reset connection needs a connection: an Id from sho conn, a.b.c.d, a.b.c.d:port or /all.'),
+			('CTLSELCOL', 'E', 'The connection of mbus-ctl reset connection is not an Id (1 to 4294967295), a.b.c.d (no leading zeros) or a.b.c.d:port (1 to 65535, no sign, no blanks); the column shows where it goes wrong.'),
 			('CTLCUT', 'W', 'The answer did not fit into 64 KB (many hundreds of clients): the table is not full.'),
 		 ], [26*mm, 10*mm, 127*mm], a_mono_cols=(0,)),
 		 H2('7.3.  The CFG Messages (the Check of the Settings File)'),
@@ -1482,8 +1485,8 @@ def s_pack_ru ():
 		   'строка <font face="Mono">DISTRIB_ARCH</font> в <font face="Mono">/etc/openwrt_release</font>): '
 		   '<font face="Mono">.ipk</font> для OpenWrt 24.10, <font face="Mono">.apk</font> для OpenWrt 25.12. '
 		   'Пакету больше ничего не нужно, сеть роутеру не нужна.'),
-		 C('# opkg install ./mbusgw-t2r_1.4.7-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.7-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.4.8-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.8-*_mipsel_24kc.apk'),
 		 P('Файлы лежат не там, где на Debian: программа — <font face="Mono">/usr/sbin/mbusgw-t2r</font>, '
 		   'файл настроек — <font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. После '
 		   'установки служба выключена. Настройте файл настроек, затем включите службу и запустите её:'),
@@ -1737,6 +1740,7 @@ def s_pack_ru ():
 			('CTLNOBACK', 'W', 'Шлюз не ответил после перезапуска вовремя; читайте его журнал.'),
 			('CTLRESETN', 'S', 'mbus-ctl reset connection отключил столько клиентов.'),
 			('CTLBADSEL', 'E', 'mbus-ctl reset connection нужно указать соединение: Id из sho conn, a.b.c.d, a.b.c.d:порт или /all.'),
+			('CTLSELCOL', 'E', 'Соединение mbus-ctl reset connection --- не Id (от 1 до 4294967295), не a.b.c.d (без ведущих нулей) и не a.b.c.d:порт (от 1 до 65535, без знака и пробелов); колонка показывает, где ошибка.'),
 			('CTLCUT', 'W', 'Ответ не поместился в 64 КБ (многие сотни клиентов): таблица неполная.'),
 		 ], [26*mm, 11*mm, 126*mm], a_mono_cols=(0,)),
 		 H2('7.3.  Сообщения CFG (проверка файла настроек)'),

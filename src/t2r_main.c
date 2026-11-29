@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO07"
-#define	__REV__		"01.04.07"
+#define	__IDENT__	"V.01-04ECO08"
+#define	__REV__		"01.04.08"
 
 /*
 **++
@@ -303,6 +303,20 @@
 **
 **	25-NOV-2026	CLD	V.01-04ECO07 / REV: 01.04.07 (package version 1.4.7) - a RAW client which reconnects often with
 **				CTS off does not pile up sessions (T2R-TTY); no change in this module.
+**
+**	29-NOV-2026	CLD	V.01-04ECO08 / REV: 01.04.08 (package version 1.4.8) - <chars> and <bind> are parsed by
+**				$SCAN_FAO of StarLet 1.9.1 (was sscanf(), strtol(), atoi(), inet_pton()): every number is
+**				read in full and must fit its type, the whole value must be consumed, the reason of a
+**				refusal is short, the column of the value as written and what is wrong first, the hint after
+**				it (yaLIBCFG cuts its 160-octet record from the end: the whole text fits with a <device> of up
+**				to 18 characters, one of up to 63 - a /dev/serial/by-path/ name - loses the hint only); s_rawcol() counts the blanks dropped by the collapse. The line-rate refusal of a speed
+**				is shorter: "speed N is not a line rate; e.g. 1200, 9600, 19200, 115200". Now refused: a sign ("+9600"), trailing
+**				junk ("19200,8,E,1x", "TCP:0.0.0.0:502x"), a protocol word other than TCP/UDP ("T:", "TPC:"),
+**				an overflowing number (was undefined in sscanf()). A port of 8 digits or more is read in full,
+**				not cut to its first 7 with the rest ignored ("00000502" was port 50, now 502). "UDP:..." is told as not implemented whatever
+**				follows. s_chars_lenient() takes a part by s_chars_num() (the same rules). s_settings_process_serials():
+**				a <chars> s_chars_parse() refuses goes to s_chars_lenient() (GCC 14 -O3 saw the outputs unset). The legitimate
+**				values are taken as before (the test tests/t2r_parse_test.c compares the old and new code).
 **--
 */
 
@@ -627,10 +641,86 @@ unsigned l_sts;
 
 
 /*
- *   DESCRIPTION: Parse <chars> of a serial: "speed, data bits, parity, stop bits", range checked.
+ * The values of the settings file read by $SCAN_FAO (StarLet 1.9.1), after s_cfg_collapsed() has dropped the
+ * blanks: strict - no sign, every digit counted, the number must fit its type, the whole value is consumed.
+ * A literal matches either case of a letter ("tcp:" too). The ranges of the numbers are checked by the
+ * callers, so that the reason of a refusal names the part.
+ */
+#define	T2R$K_SCAN_CHARS	"!UL,!UL,!1AZ,!UL"				/* <chars>: "19200,8,E,1"			*/
+#define	T2R$K_SCAN_CHARSNUM	"!UL{#,#}"					/* A part of a bad <chars>, its range given	*/
+#define	T2R$K_SCAN_BIND		"TCP:!%I:!UL"					/* <bind>: "TCP:0.0.0.0:502"			*/
+#define	T2R$K_SCAN_UDP		"UDP:!+"					/* <bind> of the not implemented UDP		*/
+
+
+/*
+ *   DESCRIPTION: Tell a failure status of $SCAN_FAO in words, for the reason of a refused value.
+ *
+ *   INPUTS:
+ *	a_sts:		The status, FAO$K_*
+ *
+ *   RETURNS:
+ *	The text, a constant
+ */
+static const char *	s_scan_why (
+		int	a_sts
+			)
+{
+	switch ( a_sts )
+		{
+		case	FAO$K_NOMATCH:	return	"unexpected character";
+		case	FAO$K_BADFLD:	return	"malformed field";
+		case	FAO$K_RANGE:	return	"number too large";
+		case	FAO$K_TRAIL:	return	"junk at the end";
+		case	FAO$K_EOS:	return	"too short";
+		case	FAO$K_TOOLONG:	return	"field too long";
+		}
+
+	return	"bad control string";
+}
+
+
+/*
+ *   DESCRIPTION: The column in a value as it is written of an offset in its collapsed form: s_cfg_collapsed() has
+ *	dropped the blanks (isspace()), the user sees them. An offset at the end of the collapsed form is the column
+ *	after the value.
+ *
+ *   INPUTS:
+ *	a_raw:		The value as it is written, NULL - the collapsed form is all there is
+ *	a_rawlen:	Its length
+ *	a_pos:		The offset in the collapsed form
+ *
+ *   RETURNS:
+ *	The column, from 1
+ */
+static unsigned	s_rawcol (
+	const	char		*a_raw,
+		uint32_t	a_rawlen,
+		size_t		a_pos
+			)
+{
+uint32_t	i;
+
+	if ( !a_raw )
+		return	(unsigned) a_pos + 1;
+
+	for ( i = 0; i < a_rawlen; i++ )
+		if ( !isspace((unsigned char) a_raw[i]) && !a_pos-- )
+			break;
+
+	return	i + 1;
+}
+
+
+/*
+ *   DESCRIPTION: Parse <chars> of a serial: "speed, data bits, parity, stop bits", range checked. The reason of a
+ *	refusal is short, what is wrong first, the hint after "; ": yaLIBCFG puts it into a record of 160 octets with
+ *	the path of the setting and, for this CFG$M_FALLBACK setting, " - the default is taken", and cuts a longer one
+ *	from the end. With a <device> of up to 18 characters ("/dev/ttyUSB0" is 12) the whole reason fits; with one of
+ *	up to 63 (a /dev/serial/by-path/ name is about 59) only the hint is lost (tests/t2r_parse_test.c).
  *
  *   INPUTS:
  *	a_chars:	The collapsed string
+ *	a_raw, a_rawlen: The value as it is written, for the column of a refusal; NULL - none
  *	a_whysz:	The size of a_why
  *
  *   OUTPUTS:
@@ -642,6 +732,8 @@ unsigned l_sts;
  */
 static int	s_chars_parse (
 	const	char	*a_chars,
+	const	char	*a_raw,
+		uint32_t a_rawlen,
 		int	*a_speed,
 		int	*a_databits,
 		char	*a_parity,
@@ -650,26 +742,38 @@ static int	s_chars_parse (
 		size_t	a_whysz
 			)
 {
-	if ( 4 != sscanf(a_chars, "%d,%d,%c,%d", a_speed, a_databits, a_parity, a_stopbits) )
-		return	snprintf(a_why, a_whysz, "<%s> is ill-formed, \"speed, data bits, parity, stop bits\" expected, e.g. \"19200, 8, E, 1\"",
-				a_chars), STS$K_ERROR;
+uint32_t l_speed, l_databits, l_stopbits;
+size_t	l_pos = 0;
+char	l_parity[2];
+int	l_sts;
 
-	if ( !$ISINRANGE(*a_speed, T2R$K_BAUD_MIN, T2R$K_BAUD_MAX) )
-		return	snprintf(a_why, a_whysz, "speed %d is out of range %d..%d", *a_speed, T2R$K_BAUD_MIN, T2R$K_BAUD_MAX), STS$K_ERROR;
+	if ( !(1 & (l_sts = $SCAN_FAO(T2R$K_SCAN_CHARS, a_chars, strlen(a_chars), &l_pos,
+			$U32(&l_speed), $U32(&l_databits), sizeof(l_parity), $CHARP(l_parity), $U32(&l_stopbits)))) )
+		return	snprintf(a_why, a_whysz, "column %u of the value: %s; expected \"speed, data bits, parity, stop bits\"",
+				s_rawcol(a_raw, a_rawlen, l_pos), s_scan_why(l_sts)), STS$K_ERROR;
+
+	if ( (l_speed < T2R$K_BAUD_MIN) || (l_speed > T2R$K_BAUD_MAX) )		/* Not $ISINRANGE(): it takes an int */
+		return	snprintf(a_why, a_whysz, "speed %u is out of range %d..%d", l_speed, T2R$K_BAUD_MIN, T2R$K_BAUD_MAX), STS$K_ERROR;
+
+	*a_speed = (int) l_speed;
 
 	if ( !t2r$tty_speed_ok(*a_speed) )					/* 19201: the tty has no such line rate */
-		return	snprintf(a_why, a_whysz, "speed %d is not a line rate of the serial driver (1200, 9600, 19200, 115200 ...)", *a_speed),
+		return	snprintf(a_why, a_whysz, "speed %d is not a line rate; e.g. 1200, 9600, 19200, 115200", *a_speed),
 				STS$K_ERROR;
 
-	if ( !$ISINRANGE(*a_databits, T2R$K_DATABITS_MIN, T2R$K_DATABITS_MAX) )
-		return	snprintf(a_why, a_whysz, "data bits %d is out of range %d..%d", *a_databits, T2R$K_DATABITS_MIN, T2R$K_DATABITS_MAX),
+	if ( (l_databits < T2R$K_DATABITS_MIN) || (l_databits > T2R$K_DATABITS_MAX) )
+		return	snprintf(a_why, a_whysz, "data bits %u is out of range %d..%d", l_databits, T2R$K_DATABITS_MIN, T2R$K_DATABITS_MAX),
 				STS$K_ERROR;
 
-	if ( !$ISINRANGE(*a_stopbits, T2R$K_STOPBITS_MIN, T2R$K_STOPBITS_MAX) )
-		return	snprintf(a_why, a_whysz, "stop bits %d is out of range %d..%d", *a_stopbits, T2R$K_STOPBITS_MIN, T2R$K_STOPBITS_MAX),
+	*a_databits = (int) l_databits;
+
+	if ( (l_stopbits < T2R$K_STOPBITS_MIN) || (l_stopbits > T2R$K_STOPBITS_MAX) )
+		return	snprintf(a_why, a_whysz, "stop bits %u is out of range %d..%d", l_stopbits, T2R$K_STOPBITS_MIN, T2R$K_STOPBITS_MAX),
 				STS$K_ERROR;
 
-	switch ( *a_parity = (char) toupper (*a_parity) )
+	*a_stopbits = (int) l_stopbits;
+
+	switch ( *a_parity = (char) toupper ((unsigned char) l_parity[0]) )
 		{
 		case	'N':
 		case	'E':
@@ -678,6 +782,37 @@ static int	s_chars_parse (
 		}
 
 	return	snprintf(a_why, a_whysz, "parity '%c' is unknown, allowed: N, E, O", *a_parity), STS$K_ERROR;
+}
+
+
+/*
+ *   DESCRIPTION: Take a number of a part of a bad <chars>: all of it is decimal digits, the value is in the range.
+ *
+ *   INPUTS:
+ *	a_part:		The part, ASCIZ, "" - none
+ *	a_lo, a_hi:	The range
+ *
+ *   OUTPUTS:
+ *	a_val:		The number, not changed on a failure
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, FAO$K_* - not usable
+ */
+static int	s_chars_num (
+	const	char		*a_part,
+		uint32_t	a_lo,
+		uint32_t	a_hi,
+		uint32_t	*a_val
+			)
+{
+uint32_t l_val;
+int	l_sts;
+
+	/* Into a local: a number followed by junk ("8x") is stored by $SCAN_FAO before FAO$K_TRAIL */
+	if ( 1 & (l_sts = $SCAN_FAO(T2R$K_SCAN_CHARSNUM, a_part, strlen(a_part), NULL, a_lo, a_hi, $U32(&l_val))) )
+		*a_val = l_val;
+
+	return	l_sts;
 }
 
 
@@ -708,10 +843,10 @@ static int	s_chars_lenient (
 			)
 {
 static const char *s_part[4] = { "speed", "data bits", "parity", "stop bits" };
-char	l_f[4][32], *l_end;
+char	l_f[4][32];
 const char *l_p = a_chars, *l_c;
 size_t	l_len, l_wlen = 0;
-long	l_v;
+uint32_t l_v;
 int	l_ok[4] = { 0 }, l_n;
 
 	for ( l_n = 0; (l_n < 4) && *l_p; l_n++ )
@@ -734,19 +869,16 @@ int	l_ok[4] = { 0 }, l_n;
 	*a_parity = T2R$K_PARITY_DEF;
 	*a_stopbits = T2R$K_STOPBITS_DEF;
 
-	l_v = strtol(l_f[0], &l_end, 10);
-	if ( (l_ok[0] = (*l_f[0] && !*l_end && $ISINRANGE(l_v, T2R$K_BAUD_MIN, T2R$K_BAUD_MAX) && t2r$tty_speed_ok((int) l_v))) )
+	if ( (l_ok[0] = ((1 & s_chars_num(l_f[0], T2R$K_BAUD_MIN, T2R$K_BAUD_MAX, &l_v)) && t2r$tty_speed_ok((int) l_v))) )
 		*a_speed = (int) l_v;
 
-	l_v = strtol(l_f[1], &l_end, 10);
-	if ( (l_ok[1] = (*l_f[1] && !*l_end && $ISINRANGE(l_v, T2R$K_DATABITS_MIN, T2R$K_DATABITS_MAX))) )
+	if ( (l_ok[1] = (1 & s_chars_num(l_f[1], T2R$K_DATABITS_MIN, T2R$K_DATABITS_MAX, &l_v))) )
 		*a_databits = (int) l_v;
 
 	if ( (l_ok[2] = (l_f[2][0] && !l_f[2][1] && strchr("NEO", toupper((unsigned char) l_f[2][0])))) )
 		*a_parity = (char) toupper((unsigned char) l_f[2][0]);
 
-	l_v = strtol(l_f[3], &l_end, 10);
-	if ( (l_ok[3] = (*l_f[3] && !*l_end && $ISINRANGE(l_v, T2R$K_STOPBITS_MIN, T2R$K_STOPBITS_MAX))) )
+	if ( (l_ok[3] = (1 & s_chars_num(l_f[3], T2R$K_STOPBITS_MIN, T2R$K_STOPBITS_MAX, &l_v))) )
 		*a_stopbits = (int) l_v;
 
 	a_why[0] = '\0';
@@ -763,10 +895,12 @@ int	l_ok[4] = { 0 }, l_n;
 
 
 /*
- *   DESCRIPTION: Parse <bind> of a listener: "TCP:<IPv4 address>:<port>" (UDP is not implemented).
+ *   DESCRIPTION: Parse <bind> of a listener: "TCP:<IPv4 address>:<port>" (UDP is not implemented). The reason of a
+ *	refusal is short, as of s_chars_parse().
  *
  *   INPUTS:
  *	a_bind:		The collapsed string
+ *	a_raw, a_rawlen: The value as it is written, for the column of a refusal; NULL - none
  *	a_whysz:	The size of a_why
  *
  *   OUTPUTS:
@@ -778,34 +912,34 @@ int	l_ok[4] = { 0 }, l_n;
  */
 static int	s_bind_parse (
 	const	char		*a_bind,
+	const	char		*a_raw,
+		uint32_t	a_rawlen,
 	struct	sockaddr_in	*a_sk,
 		char		*a_why,
 		size_t		a_whysz
 			)
 {
-char	l_proto[16], l_laddr[32], l_port[8];
-int	l_port_nr, l_rc;
+uint8_t	l_addr[4];
+uint32_t l_port;
+size_t	l_len = strlen(a_bind), l_pos = 0;
+int	l_sts;
 
-	if ( 3 != sscanf(a_bind, "%15[TCPUDPtcpudp]:%31[0-9.]:%7[0-9]", l_proto, l_laddr, l_port) )
-		return	snprintf(a_why, a_whysz, "<%s> is ill-formed, \"TCP:<address>:<port>\" expected, e.g. \"TCP:0.0.0.0:502\"", a_bind),
-				STS$K_ERROR;
-
-	if ( toupper(*l_proto) == 'U' )						/* listen()/accept() on SOCK_DGRAM does not work */
+	/* No field to store: the routine with a count of 0 parameters ($SCAN_FAO wants one at least) */
+	if ( 1 & __util$scan_faoc(T2R$K_SCAN_UDP, a_bind, l_len, NULL, 0) )	/* listen()/accept() on SOCK_DGRAM does not work */
 		return	snprintf(a_why, a_whysz, "UDP is not implemented, use TCP"), STS$K_ERROR;
 
-	if ( toupper(*l_proto) != 'T' )
-		return	snprintf(a_why, a_whysz, "<%s> is ill-formed, \"TCP:<address>:<port>\" expected", a_bind), STS$K_ERROR;
+	/* The address: a.b.c.d, 0..255, no leading zero in an octet (as inet_pton()) */
+	if ( !(1 & (l_sts = $SCAN_FAO(T2R$K_SCAN_BIND, a_bind, l_len, &l_pos, $U8(l_addr), $U32(&l_port)))) )
+		return	snprintf(a_why, a_whysz, "column %u of the value: %s; expected \"TCP:<address>:<port>\"", s_rawcol(a_raw, a_rawlen, l_pos),
+				s_scan_why(l_sts)), STS$K_ERROR;
 
-	if ( !$ISINRANGE((l_port_nr = atoi(l_port)), T2R$K_PORT_MIN, T2R$K_PORT_MAX) )
-		return	snprintf(a_why, a_whysz, "port %d is out of range %d..%d", l_port_nr, T2R$K_PORT_MIN, T2R$K_PORT_MAX), STS$K_ERROR;
+	if ( (l_port < T2R$K_PORT_MIN) || (l_port > T2R$K_PORT_MAX) )
+		return	snprintf(a_why, a_whysz, "port %u is out of range %d..%d", l_port, T2R$K_PORT_MIN, T2R$K_PORT_MAX), STS$K_ERROR;
 
 	memset(a_sk, 0, sizeof(*a_sk));
 	a_sk->sin_family = AF_INET;
-	a_sk->sin_port = htons ((uint16_t) l_port_nr);
-
-	if ( 1 != (l_rc = inet_pton(AF_INET, l_laddr, &a_sk->sin_addr)) )
-		return	snprintf(a_why, a_whysz, "<%s> is not an IPv4 address (inet_pton()->%d, errno: %d)", l_laddr, l_rc, errno),
-				STS$K_ERROR;
+	a_sk->sin_port = htons ((uint16_t) l_port);
+	memcpy(&a_sk->sin_addr, l_addr, sizeof(l_addr));			/* The octets are in the network order */
 
 	return	STS$K_SUCCESS;
 }
@@ -900,12 +1034,16 @@ static unsigned	s_cfg_chk_chars (
 			)
 {
 char	l_chars[64], l_parity;
+const char *l_raw = NULL;
+uint32_t l_rawlen = 0;
 int	l_speed, l_databits, l_stopbits;
 
 	if ( !(1 & s_cfg_collapsed (a_node, NULL, l_chars, sizeof(l_chars))) )
 		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "the value is too long");
 
-	if ( !(1 & s_chars_parse (l_chars, &l_speed, &l_databits, &l_parity, &l_stopbits, a_msg, a_msgsz)) )
+	cfg$get_string(a_node, NULL, &l_raw, &l_rawlen);			/* For the column: as the user wrote it */
+
+	if ( !(1 & s_chars_parse (l_chars, l_raw, l_rawlen, &l_speed, &l_databits, &l_parity, &l_stopbits, a_msg, a_msgsz)) )
 		return	*a_msglen = (uint32_t) strnlen(a_msg, a_msgsz), STS$K_ERROR;
 
 	return	STS$K_SUCCESS;
@@ -949,12 +1087,16 @@ static unsigned	s_cfg_chk_bind (
 			)
 {
 char	l_bind[128];
+const char *l_raw = NULL;
+uint32_t l_rawlen = 0;
 struct	sockaddr_in l_sk;
 
 	if ( !(1 & s_cfg_collapsed (a_node, NULL, l_bind, sizeof(l_bind))) )
 		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "the value is too long");
 
-	if ( !(1 & s_bind_parse (l_bind, &l_sk, a_msg, a_msgsz)) )
+	cfg$get_string(a_node, NULL, &l_raw, &l_rawlen);			/* For the column: as the user wrote it */
+
+	if ( !(1 & s_bind_parse (l_bind, l_raw, l_rawlen, &l_sk, a_msg, a_msgsz)) )
 		return	*a_msglen = (uint32_t) strnlen(a_msg, a_msgsz), STS$K_ERROR;
 
 	return	STS$K_SUCCESS;
@@ -1131,12 +1273,13 @@ T2R$_SERIAL	*l_serial;
 		/*
 		 * Validated by s_cfg_chk_chars(); a bad one (CFG$_FALLBACK: the string is given all the same, of
 		 * another type it is "") keeps what is good of it, the rest is the default; one too long for
-		 * l_chars is all the defaults.
+		 * l_chars is all the defaults. A good one that s_chars_parse() refused all the same (it cannot be: the
+		 * check routine is the same) is taken as a bad one - the outputs are never left unset.
 		 */
-		if ( 1 & (l_csts = s_cfg_collapsed (l_elem, "chars", l_chars, sizeof(l_chars))) )
-			s_chars_parse (l_chars, &l_speed, &l_databits, &l_parity, &l_stopbits, l_why, sizeof(l_why));
-		else	{
-			if ( l_csts != CFG$_FALLBACK )				/* Of another type, too long: nothing of it */
+		if ( !(1 & (l_csts = s_cfg_collapsed (l_elem, "chars", l_chars, sizeof(l_chars))))
+			|| !(1 & s_chars_parse (l_chars, NULL, 0, &l_speed, &l_databits, &l_parity, &l_stopbits, l_why, sizeof(l_why))) )
+			{
+			if ( !(1 & l_csts) && (l_csts != CFG$_FALLBACK) )	/* Of another type, too long: nothing of it */
 				l_chars[0] = '\0';
 
 			s_chars_lenient (l_chars, &l_speed, &l_databits, &l_parity, &l_stopbits, l_why, sizeof(l_why));
@@ -1247,7 +1390,7 @@ T2R$_LISTENER	*l_listener;
 		memset(l_listener, 0, sizeof(T2R$_LISTENER));
 
 		s_cfg_collapsed (l_elem, "bind", l_bind, sizeof(l_bind));	/* Validated by s_cfg_chk_bind() */
-		s_bind_parse (l_bind, &l_listener->sk, l_why, sizeof(l_why));
+		s_bind_parse (l_bind, NULL, 0, &l_listener->sk, l_why, sizeof(l_why));
 		l_listener->proto = IPPROTO_TCP;
 
 		if ( 1 & cfg$get_int(l_elem, "iotmo", &l_int) )

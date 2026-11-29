@@ -91,6 +91,9 @@
 #
 #	23-NOV-2026	CLD	V.01-04ECO02: test-systemd - apt remove keeps the unit enabled, a new install starts
 #				it again, a purge removes the link.
+#
+#	29-NOV-2026	CLD	V.01-04ECO08: -DT2R_TESTS=OFF in the native and the cross builds - the CTest tests are
+#				run by ci.yml only, the target compilers need not build them.
 #--
 
 name: release
@@ -153,7 +156,7 @@ jobs:
 
       - name: Build the gateway and the package
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON -DT2R_TESTS=OFF
           cmake --build build -j "$(nproc)"
           cd build && cpack -G DEB && cpack -G RPM
 
@@ -374,7 +377,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
             -DCMAKE_PREFIX_PATH=/opt/cross -DT2R_DEB_ARCH="$ARCH" -DT2R_DEB_SHLIBDEPS="$shlibdeps" \
-            -DT2R_RPM_ARCH=${{ matrix.rpm }}
+            -DT2R_RPM_ARCH=${{ matrix.rpm }} -DT2R_TESTS=OFF
           grep -q '^HAVE_TIOCRS485:INTERNAL=1' build/CMakeCache.txt || { echo 'No RS-485 (TIOCSRS485)'; exit 1; }
           cmake --build build -j "$(nproc)"
           cd build && cpack -G DEB && cpack -G RPM

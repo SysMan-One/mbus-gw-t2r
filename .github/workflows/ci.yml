@@ -20,6 +20,8 @@
 #       23-NOV-2026     CLD     V.01-04: yaLIBCFG X.01-04 (CFG$M_FALLBACK: a bad value of a setting with a default is a warning).
 #       23-NOV-2026     CLD     V.01-04ECO02: the .deb maintainer scripts are checked by tests/package_scripts_test.sh only.
 #       25-NOV-2026     CLD     V.01-04ECO04: one more build - Debian 13 (GCC 14) in a container, as root.
+#       29-NOV-2026     CLD     V.01-04ECO08: ctest - the parse of <chars>, <bind> and the mbus-ctl selector, the old code
+#                               against the $SCAN_FAO one (StarLet 1.9.1; the clone of StarLet is its HEAD).
 #--
 
 name: ci
@@ -88,6 +90,9 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'REVISNF'
           build/mbus-ctl help | grep -q 'RESTART GATEWAY'
+
+      - name: Test the parse routines (ctest)
+        run: cd build && ctest --output-on-failure
 
       - name: Test the field reports (tests/issues_test.py)
         run: python3 tests/issues_test.py --gw build/mbusgw-t2r all

@@ -93,6 +93,9 @@
 **
 **	25-NOV-2026	CLD	V.01-04ECO05 / REV: 01.04.05 - CTSOFF, TXNOPURGE are appended (the unsent output of an usb-serial
 **				port with a flow control is discarded, a request is not sent while CTS is off).
+**
+**	29-NOV-2026	CLD	V.01-04ECO08 / REV: 01.04.08 - CTLSELCOL is appended: mbus-ctl tells the column where a
+**				connection selector of RESET CONNECTIONS is refused ($SCAN_FAO).
 **--
 */
 
@@ -241,6 +244,7 @@ $DEF_MSG(T2R, WARN,	CHARSDEF,		"[serial #!2ZL:<!AC>] <chars> \"!AZ\" is not usab
 $DEF_MSG(T2R, WARN,	CFGDEFAULTS,		"Settings <!AZ>: !UL value(s) not usable, see the CFG-W messages above --- the defaults are taken") \
 $DEF_MSG(T2R, ERROR,	CTSOFF,			"[#!SL:<!AC>] CTS has been off for !UL msec --- the request is not sent") \
 $DEF_MSG(T2R, WARN,	TXNOPURGE,		"[#!SL:<!AC>] !AZ, errno: !SL --- the unsent output cannot be discarded, it may still go to the line") \
+$DEF_MSG(T2R, ERROR,	CTLSELCOL,		"Bad connection <!AZ> at column !UL --- give an id, a.b.c.d, a.b.c.d:port or /ALL (see SHOW CONNECTIONS)") \
 
 
 

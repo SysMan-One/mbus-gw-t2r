@@ -12,17 +12,19 @@
 #	MODIFICATION HISTORY:
 #
 #	22-NOV-2026	CLD	V.01-03: StarLet 1.8.0 (the tag v1.8.0): yaLIBCFG needs 1.7 at least.
+#	29-NOV-2026	CLD	V.01-04ECO08: StarLet 1.9.1 (25ff54a): the gateway (<chars>, <bind>) and mbus-ctl (the
+#				connection selector) parse by $SCAN_FAO of 1.9.1.
 #--
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=starlet
-PKG_VERSION:=1.8.0
+PKG_VERSION:=1.9.1
 PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://gitlab.com/SysMan-One/utility_routines.git
-PKG_SOURCE_VERSION:=a5c15288113f320ec5e1cbc5033265b7fbc25ca3
+PKG_SOURCE_VERSION:=25ff54afb32e38e3f32c7683781072cc10b25e11
 PKG_MIRROR_HASH:=skip
 
 PKG_LICENSE:=Apache-2.0

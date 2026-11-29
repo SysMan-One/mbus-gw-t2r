@@ -335,8 +335,8 @@ $ mbpoll -a 1 -r 1 -c 3 -1 127.0.0.1 -p 502
 Пакету больше ничего не нужно, сеть роутеру не нужна:
 
 ```
-# opkg install ./mbusgw-t2r_1.4.7-*_mipsel_24kc.ipk
-# apk add --allow-untrusted ./mbusgw-t2r_1.4.7-*_mipsel_24kc.apk
+# opkg install ./mbusgw-t2r_1.4.8-*_mipsel_24kc.ipk
+# apk add --allow-untrusted ./mbusgw-t2r_1.4.8-*_mipsel_24kc.apk
 ```
 
 Файлы лежат не там, где на Debian: программа — `/usr/sbin/mbusgw-t2r`, файл настроек —
@@ -590,6 +590,7 @@ Total: 2 connection(s)
 | `CTLNOBACK` | W | Шлюз не ответил после перезапуска за отведённое время; читайте его журнал (`journalctl -u mbusgw-t2r`, `logread -e mbusgw-t2r`) |
 | `CTLRESETN` | S | `mbus-ctl reset connection` отключил столько клиентов |
 | `CTLBADSEL` | E | `mbus-ctl reset connection` нужно указать соединение: `Id` из `mbus-ctl sho conn`, адрес `a.b.c.d`, `a.b.c.d:порт` или `/all` |
+| `CTLSELCOL` | E | Соединение, указанное `mbus-ctl reset connection`, --- не `Id` (от 1 до 4294967295), не `a.b.c.d` (без ведущих нулей) и не `a.b.c.d:порт` (от 1 до 65535, без знака и пробелов); колонка показывает, где ошибка |
 | `CTLCUT` | W | Ответ не поместился в 64 КБ (многие сотни клиентов): таблица неполная. Клиентов смотрите в журнале шлюза |
 
 *(Буква `S/I/W/E` --- часть печатаемой строки: `%T2R-E-CRC16ERR, ...`.)*

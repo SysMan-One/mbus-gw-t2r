@@ -131,6 +131,11 @@
 #	25-NOV-2026	CLD	V.01-04ECO06: the package version 1.4.6 (t2r_main.c, no change here).
 #
 #	25-NOV-2026	CLD	V.01-04ECO07: the package version 1.4.7 (t2r_main.c, no change here).
+#
+#	29-NOV-2026	CLD	V.01-04ECO08: StarLet 1.9.1 at least (find_package, before yaLIBCFG: its find_dependency()
+#				took an older StarLet first in CMAKE_PREFIX_PATH): <chars>, <bind> and the connection
+#				selector of mbus-ctl are parsed by its $SCAN_FAO; the CTest tests t2r_parse and
+#				mbus_ctl_sel (T2R_TESTS, ON by default) compare the old parse code with the new one.
 #--
 
 cmake_minimum_required (VERSION 3.10)
@@ -169,14 +174,22 @@ set ( CMAKE_VERBOSE_MAKEFILE ON )
 set ( CMAKE_COLOR_MAKEFILE   ON )
 
 #
+#   StarLet first: yaLIBCFG finds it too (find_dependency(StarLet 1.7)), and the first one found makes the
+#   imported target StarLet::starlet - an older StarLet earlier in CMAKE_PREFIX_PATH would win otherwise.
+#
+find_package(StarLet 1.9.1 REQUIRED)					# The installed UTILITY$ROUTINES package,
+									# see README.md how to install it; 1.9.1 at least:
+									# <chars>, <bind> and the selector of mbus-ctl are
+									# parsed by its $SCAN_FAO (V.01-04ECO08)
+message (STATUS "StarLet: ${StarLet_VERSION} from ${StarLet_DIR}")
+
+#
 #   yaLIBCFG - the settings file (the libconfig syntax, a schema, the positional diagnostics): a
 #   static library of the StarLet family, found as StarLet is (CMAKE_PREFIX_PATH); see README.md.
 #
 find_package(yaLIBCFG 1.4 REQUIRED CONFIG)				# X.01-04: CFG$M_FALLBACK, cfg$diagcount(); octal numbers since X.01-03
 message (STATUS "yaLIBCFG: ${yaLIBCFG_VERSION} from ${yaLIBCFG_DIR}")
 
-find_package(StarLet REQUIRED)						# The installed UTILITY$ROUTINES package,
-									# see README.md how to install it
 
 
 set ( T2R_TARGET        "mbusgw-t2r" )
@@ -247,6 +260,28 @@ set ( T2R_CTL_TARGET    "mbus-ctl" )
 
 add_executable ( ${T2R_CTL_TARGET} src/mbus_ctl.c src/t2r_msgs.h src/t2r_defs.h src/t2r_ctlproto.h)
 target_link_libraries( ${T2R_CTL_TARGET} StarLet::starlet pthread)
+
+
+#------------------------------------------------------------------------------------------------------
+#	The tests of the parse of the settings and of the mbus-ctl arguments (CTest, not installed): the old
+#	code (sscanf(), strtol() ...) against the $SCAN_FAO one. Each includes its module (t2r_main.c,
+#	mbus_ctl.c) with main() renamed, so the static routines are tested as they are.
+#	They are built, not installed; -DT2R_TESTS=OFF skips them, so does a tree without tests/ (the OpenWrt feed
+#	copies none).
+#
+option (T2R_TESTS "Build the CTest tests of the parse routines" ON)
+
+if (T2R_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/t2r_parse_test.c")
+	enable_testing ()
+
+	add_executable (t2r_parse_test tests/t2r_parse_test.c src/t2r_net.c src/t2r_tty.c src/t2r_modbus.c src/t2r_ctl.c)
+	target_link_libraries (t2r_parse_test yaLIBCFG::yalibcfg StarLet::starlet pthread rt)
+	add_test (NAME t2r_parse COMMAND t2r_parse_test)
+
+	add_executable (mbus_ctl_sel_test tests/mbus_ctl_sel_test.c)
+	target_link_libraries (mbus_ctl_sel_test StarLet::starlet pthread)
+	add_test (NAME mbus_ctl_sel COMMAND mbus_ctl_sel_test)
+endif ()
 
 
 #------------------------------------------------------------------------------------------------------

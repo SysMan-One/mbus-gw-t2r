@@ -112,7 +112,8 @@ Digital Equipment Corporation: шапки модулей с парой IDENT/REV
 
 Шлюз зависит от двух пакетов: **StarLet** (набор UTILITY$ROUTINES) и **yaLIBCFG** (разбор и
 проверка файла настроек: синтаксис libconfig, Apache-2.0, семейство StarLet; нужен StarLet 1.7 или
-новее). Оба собираются из исходников и ставятся как пакеты CMake (`find_package`); из
+новее; самому шлюзу нужен **StarLet 1.9.1 или новее**: настройки `chars` и `bind` и аргументы mbus-ctl
+разбирает его `$SCAN_FAO`). Оба собираются из исходников и ставятся как пакеты CMake (`find_package`); из
 дистрибутива не берётся ничего, оба линкуются статически. Полная
 последовательность от чистой системы до работающего шлюза:
 
@@ -138,7 +139,7 @@ $ sudo cmake --install .
 пакета CMake (после этого становится доступен `find_package(StarLet)`). Чтобы установить в
 другой префикс, используйте `sudo cmake --install . --prefix /opt/starlet`, а на шаге 3
 передайте `-DCMAKE_PREFIX_PATH=/opt/starlet` cmake для yaLIBCFG и на шаге 4 --- cmake шлюза.
-Нужен StarLet 1.7 или новее.
+Нужен StarLet 1.9.1 или новее.
 
 ####	Шаг 3. Установить пакет yaLIBCFG
 
@@ -249,7 +250,7 @@ glibc 2.34 или новее (проверены на Debian 12, Debian 13 и Ub
 `mbusgw-t2r.service` — она ставится **выключенной**: сначала настройте файл настроек:
 
 ```
-$ sudo apt install ./mbusgw-t2r_1.4.7-1_arm64.deb
+$ sudo apt install ./mbusgw-t2r_1.4.8-1_arm64.deb
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -279,7 +280,7 @@ glibc 2.34 или новее. Перед релизом он лишь запус
 выключенной:
 
 ```
-$ sudo dnf install ./mbusgw-t2r-1.4.7-1.x86_64.rpm
+$ sudo dnf install ./mbusgw-t2r-1.4.8-1.x86_64.rpm
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -298,8 +299,8 @@ big-endian), `mipsel_24kc` (ramips: MT7621, MT7628/MT7688), `aarch64_cortex-a53`
 сеть роутеру для установки не нужна:
 
 ```
-# opkg install ./mbusgw-t2r_1.4.7-*_mipsel_24kc.ipk			# OpenWrt 24.10
-# apk add --allow-untrusted ./mbusgw-t2r_1.4.7-*_mipsel_24kc.apk	# OpenWrt 25.12
+# opkg install ./mbusgw-t2r_1.4.8-*_mipsel_24kc.ipk			# OpenWrt 24.10
+# apk add --allow-untrusted ./mbusgw-t2r_1.4.8-*_mipsel_24kc.apk	# OpenWrt 25.12
 ```
 
 Пакет ставит шлюз в `/usr/sbin/mbusgw-t2r`, настройки — в `/etc/mbusgw-t2r/`, службу procd —
@@ -314,7 +315,7 @@ big-endian), `mipsel_24kc` (ramips: MT7621, MT7628/MT7688), `aarch64_cortex-a53`
 ```
 
 Пакеты собирает официальный OpenWrt SDK из фида `openwrt/` этого репозитория (`mbusgw-t2r` и
-вспомогательные `starlet` (StarLet 1.8.0) и `yalibcfg`, только для сборки); пакеты `x86_64` и `mips_24kc` перед релизом
+вспомогательные `starlet` (StarLet 1.9.1) и `yalibcfg`, только для сборки); пакеты `x86_64` и `mips_24kc` перед релизом
 ставятся и запускаются в образах OpenWrt. Собрать своим SDK:
 `echo "src-link mbusgw <это дерево>/openwrt" >> feeds.conf`,
 `./scripts/feeds update mbusgw && ./scripts/feeds install mbusgw-t2r`,

@@ -59,9 +59,11 @@
 #	ANALYZE	  gcc -fanalyzer on the changed .c of src/, with the project's
 #		  own compile flags (a configure-only CMake tree in
 #		  ~/.cache/mbus-gw-t2r-precheck-<hash of the checkout>, refreshed
-#		  when CMakeLists.txt or cmake/ changes; StarLet is looked for
-#		  where find_package (StarLet) looks, then in /opt/starlet;
-#		  yaLIBCFG in /opt/yalibcfg; $CMAKE_PREFIX_PATH is added), at
+#		  when CMakeLists.txt or cmake/ or the prefixes change; the
+#		  prefixes of /PREFIX= and of $CMAKE_PREFIX_PATH (':' or ';'
+#		  between them) come first, then /usr/local or /opt/starlet,
+#		  and /opt/yalibcfg - find_package takes the first one that
+#		  has the version CMakeLists.txt asks for), at
 #		  most nproc at a time, each cut off after 900 s.  Needs jq.
 #		  /NOANALYZE turns off this check only.
 #	CPPCHECK  cppcheck on the same files, if installed: the one
@@ -80,11 +82,13 @@
 #		  with no argument: a run of blanks).
 #
 #	Usage (DCL style, qualifiers case-blind, any unique abbreviation):
-#		tools/precheck.sh [/STAGED] [/BASE=ref] [/[NO]ANALYZE] [/HELP]
+#		tools/precheck.sh [/STAGED] [/BASE=ref] [/PREFIX=dir[;dir]] [/[NO]ANALYZE] [/HELP]
 #	/STAGED (default): the staged diff; nothing staged - the work tree
 #	against HEAD (untracked files are not seen - git add -N them).
 #	/BASE=ref: the work tree against ref; the value runs to the end of
-#	the argument, so /BASE=origin/main works.  The REV check reads
+#	the argument, so /BASE=origin/main works.  /PREFIX=dir[;dir]: where
+#	the analyzer's cmake looks for StarLet and yaLIBCFG first (as
+#	$CMAKE_PREFIX_PATH, before it), e.g. /PREFIX=$HOME/opt/starlet-1.9.1.  The REV check reads
 #	the files the diff is of (the index for staged changes, else the work
 #	tree); the analyzers read the work tree, so after a partial git add -p
 #	they see unstaged lines too.
@@ -98,6 +102,9 @@
 #  MODIFICATION HISTORY:
 #
 #	X.01-00	RRL	17-NOV-2026	Initial version, from yaIA64Emu's precheck.sh (yaVNA's X.01-00, 311f121).
+#	X.01-01	CLD	29-NOV-2026	/PREFIX=, and the prefixes of $CMAKE_PREFIX_PATH (':' as well as ';'), go before
+#				/usr/local and /opt/starlet, so a StarLet newer than the system one is found (V.01-04ECO08
+#				needs 1.9.1); a change of the prefixes configures the tree again.
 #--
 #
 FAC=PRECHECK
@@ -107,7 +114,7 @@ if ! TOP=$(git rev-parse --show-toplevel 2>/dev/null) || ! cd "$TOP"; then
 	exit 2
 fi
 
-MODE=staged BASE='' ANALYZE=1
+MODE=staged BASE='' ANALYZE=1 UPFX=''
 qual_match ()	# $1 - what was typed, $2.. - the keywords; prints the one it abbreviates
 {
 	local u=$1 w=${1^^} k hits=()
@@ -126,12 +133,14 @@ for a in "$@"; do
 			n=${s%%/*} v='' eq=0
 			if [[ $s == */* ]]; then s=/${s#*/}; else s=''; fi
 		fi
-		k=$(qual_match "$n" STAGED BASE ANALYZE NOANALYZE HELP) || exit 2
-		[[ $k == BASE || $eq == 0 ]] || { echo "%$FAC-E-NOVALUE, /$k takes no value" >&2; exit 2; }
+		k=$(qual_match "$n" STAGED BASE PREFIX ANALYZE NOANALYZE HELP) || exit 2
+		[[ $k == BASE || $k == PREFIX || $eq == 0 ]] || { echo "%$FAC-E-NOVALUE, /$k takes no value" >&2; exit 2; }
 		case $k in
 		STAGED)	MODE=staged ;;
 		BASE)	[[ -n $v ]] || { echo "%$FAC-E-NEEDVAL, /BASE needs a ref: /BASE=HEAD~1" >&2; exit 2; }
 			MODE=base BASE=$v ;;
+		PREFIX)	[[ -n $v ]] || { echo "%$FAC-E-NEEDVAL, /PREFIX needs a directory: /PREFIX=/opt/starlet-1.9.1" >&2; exit 2; }
+			UPFX=${UPFX:+$UPFX;}$v ;;
 		ANALYZE) ANALYZE=1 ;;
 		NOANALYZE) ANALYZE=0 ;;
 		HELP)	sed -n '/^#  ABSTRACT:/,/^#  AUTHOR:/p' "$SELF" | sed '$d; s/^#//'; exit 0 ;;
@@ -352,17 +361,24 @@ if (( ANALYZE && ${#CFILES[@]} )) && ! command -v jq >/dev/null; then
 elif (( ANALYZE && ${#CFILES[@]} )); then
 	CB=${XDG_CACHE_HOME:-$HOME/.cache}/mbus-gw-t2r-precheck-$(pwd -P | md5sum | cut -c1-8)	# one tree per checkout
 	DB=$CB/compile_commands.json
-	RECONF=0 PFX=() PP=
-	for d in /usr/local /opt/starlet; do [[ -f $d/include/starlet.h ]] && { PP=$d; break; }; done
+	RECONF=0 PFX=() PP=$UPFX
+	EP=${CMAKE_PREFIX_PATH:-}
+	PP=${PP}${EP:+${PP:+;}${EP//:/;}}						# the caller's first: the first good version wins
+	for d in /usr/local /opt/starlet; do [[ -f $d/include/starlet.h ]] && { PP=${PP:+$PP;}$d; break; }; done
 	[[ -f /opt/yalibcfg/include/yalibcfg.h ]] && PP=${PP:+$PP;}/opt/yalibcfg		# V.01-03: the settings file
-	PP=${PP}${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}						# and any other the caller gives
 	[[ -n $PP ]] && PFX=(-DCMAKE_PREFIX_PATH="$PP")
 	for c in CMakeLists.txt cmake/*.cmake cmake/*/*; do [[ $c -nt $DB ]] && RECONF=1; done	# true also when there is no $DB
+	[[ -f $CB/prefix.txt && $(<"$CB/prefix.txt") == "$PP" ]] || RECONF=1		# other prefixes: configure again
 	if (( RECONF )); then
 		echo "%$FAC-I-CONFIG, configuring $CB"
 		mkdir -p "$CB"
-		cmake -S . -B "$CB" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Debug "${PFX[@]}" >"$CB/configure.log" 2>&1 \
-			|| { msg W NOCONFIG "cmake configure failed, see $CB/configure.log - analyzer skipped"; DB=/dev/null; }
+		rm -f "$DB" "$CB/prefix.txt" "$CB/CMakeCache.txt"				# no stale tree if it fails
+		if cmake -S . -B "$CB" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Debug "${PFX[@]}" >"$CB/configure.log" 2>&1; then
+			printf '%s' "$PP" >"$CB/prefix.txt"
+		else
+			msg W NOCONFIG "cmake configure failed (prefixes: ${PP:-none}; a StarLet too old? give /PREFIX=), see $CB/configure.log - analyzer skipped"
+			DB=/dev/null
+		fi
 	fi
 	OUT=$(mktemp -d)
 	trap 'rm -rf "$OUT"' EXIT

@@ -335,8 +335,8 @@ architecture is the `DISTRIB_ARCH` line of `/etc/openwrt_release`): `.ipk` for O
 `.apk` for OpenWrt 25.12. The package needs nothing else, the router needs no network:
 
 ```
-# opkg install ./mbusgw-t2r_1.4.7-*_mipsel_24kc.ipk
-# apk add --allow-untrusted ./mbusgw-t2r_1.4.7-*_mipsel_24kc.apk
+# opkg install ./mbusgw-t2r_1.4.8-*_mipsel_24kc.ipk
+# apk add --allow-untrusted ./mbusgw-t2r_1.4.8-*_mipsel_24kc.apk
 ```
 
 The files are at other places than on Debian: the program is `/usr/sbin/mbusgw-t2r`, the
@@ -590,6 +590,7 @@ dislikes.**
 | `CTLNOBACK` | W | The gateway has not answered after the restart in time; read its log (`journalctl -u mbusgw-t2r`, `logread -e mbusgw-t2r`) |
 | `CTLRESETN` | S | `mbus-ctl reset connection` has disconnected this many clients |
 | `CTLBADSEL` | E | `mbus-ctl reset connection` needs a connection: an `Id` from `mbus-ctl sho conn`, an address `a.b.c.d`, `a.b.c.d:port` or `/all` |
+| `CTLSELCOL` | E | The connection given to `mbus-ctl reset connection` is not an id (1 to 4294967295), `a.b.c.d` (no leading zeros) or `a.b.c.d:port` (1 to 65535, no sign, no blanks); the column shows where it goes wrong |
 | `CTLCUT` | W | The answer did not fit into 64 KB (many hundreds of clients): the table is not full. Look at one listener's clients in its log |
 
 *(The `S/I/W/E` letter is a part of the printed line: `%T2R-E-CRC16ERR, ...`.)*

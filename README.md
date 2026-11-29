@@ -116,7 +116,8 @@ this code was written for you.
 
 The gateway depends on two packages: **StarLet** (the UTILITY$ROUTINES set) and **yaLIBCFG** (the
 parser and the checker of the settings file: libconfig syntax, Apache-2.0, the StarLet family; it
-needs StarLet 1.7 or newer). Both are built from sources and installed as CMake packages
+needs StarLet 1.7 or newer; the gateway itself needs **StarLet 1.9.1 or newer**: it parses the
+`chars` and `bind` settings and the arguments of mbus-ctl by its `$SCAN_FAO`). Both are built from sources and installed as CMake packages
 (`find_package`); nothing is taken from the distro, and both are linked statically.
 The whole sequence from a bare system to a running gateway is:
 
@@ -142,7 +143,7 @@ The package is put under `/usr/local`: the `libstarlet` library, the public head
 CMake package configuration (`find_package(StarLet)` becomes available). To install to another
 prefix use `sudo cmake --install . --prefix /opt/starlet` and then pass
 `-DCMAKE_PREFIX_PATH=/opt/starlet` to the cmake of yaLIBCFG at the Step 3 and to the gateway's cmake
-at the Step 4. StarLet 1.7 or newer is needed.
+at the Step 4. StarLet 1.9.1 or newer is needed.
 
 ####	Step 3. Install the yaLIBCFG package
 
@@ -253,7 +254,7 @@ documentation in `/usr/share/doc/mbusgw-t2r/`, and installs the systemd unit
 `mbusgw-t2r.service`, which is installed **disabled** - tune the settings first:
 
 ```
-$ sudo apt install ./mbusgw-t2r_1.4.7-1_arm64.deb
+$ sudo apt install ./mbusgw-t2r_1.4.8-1_arm64.deb
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -283,7 +284,7 @@ attached to the releases made after this text was written: `x86_64`, `aarch64`, 
 `%config(noreplace)`, the unit is installed disabled:
 
 ```
-$ sudo dnf install ./mbusgw-t2r-1.4.7-1.x86_64.rpm
+$ sudo dnf install ./mbusgw-t2r-1.4.8-1.x86_64.rpm
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -302,8 +303,8 @@ OpenWrt 24.10 and an `.apk` for OpenWrt 25.12. Your board's package architecture
 package has no dependencies, the router needs no network for the install:
 
 ```
-# opkg install ./mbusgw-t2r_1.4.7-*_mipsel_24kc.ipk			# OpenWrt 24.10
-# apk add --allow-untrusted ./mbusgw-t2r_1.4.7-*_mipsel_24kc.apk	# OpenWrt 25.12
+# opkg install ./mbusgw-t2r_1.4.8-*_mipsel_24kc.ipk			# OpenWrt 24.10
+# apk add --allow-untrusted ./mbusgw-t2r_1.4.8-*_mipsel_24kc.apk	# OpenWrt 25.12
 ```
 
 The package puts the gateway to `/usr/sbin/mbusgw-t2r`, the configuration to `/etc/mbusgw-t2r/`
@@ -318,7 +319,7 @@ settings and switch it on; its messages go to the system log:
 ```
 
 The packages are built by the official OpenWrt SDK from the feed `openwrt/` of this repository
-(`mbusgw-t2r` and the build-only `starlet` (StarLet 1.8.0) and `yalibcfg`); the packages of `x86_64` and `mips_24kc` are installed
+(`mbusgw-t2r` and the build-only `starlet` (StarLet 1.9.1) and `yalibcfg`); the packages of `x86_64` and `mips_24kc` are installed
 and started in the OpenWrt images before the release. To build them by your own SDK:
 `echo "src-link mbusgw <this tree>/openwrt" >> feeds.conf`,
 `./scripts/feeds update mbusgw && ./scripts/feeds install mbusgw-t2r`,
