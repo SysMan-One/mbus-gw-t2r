@@ -136,6 +136,9 @@
 #				took an older StarLet first in CMAKE_PREFIX_PATH): <chars>, <bind> and the connection
 #				selector of mbus-ctl are parsed by its $SCAN_FAO; the CTest tests t2r_parse and
 #				mbus_ctl_sel (T2R_TESTS, ON by default) compare the old parse code with the new one.
+#
+#	29-NOV-2026	CLD	MBUS-CTL V.01-04ECO10: the CTest test mbus_ctl_str - s_str() of mbus-ctl cuts a text of the
+#				buffer size or longer to fit its NUL.
 #--
 
 cmake_minimum_required (VERSION 3.10)
@@ -265,11 +268,12 @@ target_link_libraries( ${T2R_CTL_TARGET} StarLet::starlet pthread)
 #------------------------------------------------------------------------------------------------------
 #	The tests of the parse of the settings and of the mbus-ctl arguments (CTest, not installed): the old
 #	code (sscanf(), strtol() ...) against the $SCAN_FAO one. Each includes its module (t2r_main.c,
-#	mbus_ctl.c) with main() renamed, so the static routines are tested as they are.
+#	mbus_ctl.c) with main() renamed, so the static routines are tested as they are. mbus_ctl_str is a regression
+#	test of s_str() of mbus-ctl (a text of the buffer size or longer is cut to fit its NUL).
 #	They are built, not installed; -DT2R_TESTS=OFF skips them, so does a tree without tests/ (the OpenWrt feed
 #	copies none).
 #
-option (T2R_TESTS "Build the CTest tests of the parse routines" ON)
+option (T2R_TESTS "Build the CTest tests of the parse routines and of s_str()" ON)
 
 if (T2R_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/t2r_parse_test.c")
 	enable_testing ()
@@ -281,6 +285,10 @@ if (T2R_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/t2r_parse_test.c")
 	add_executable (mbus_ctl_sel_test tests/mbus_ctl_sel_test.c)
 	target_link_libraries (mbus_ctl_sel_test StarLet::starlet pthread)
 	add_test (NAME mbus_ctl_sel COMMAND mbus_ctl_sel_test)
+
+	add_executable (mbus_ctl_str_test tests/mbus_ctl_str_test.c)
+	target_link_libraries (mbus_ctl_str_test StarLet::starlet pthread)
+	add_test (NAME mbus_ctl_str COMMAND mbus_ctl_str_test)
 endif ()
 
 

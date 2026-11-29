@@ -1,6 +1,6 @@
 #define	__MODULE__	"MBUS-CTL"
-#define	__IDENT__	"V.01-04ECO09"
-#define	__REV__		"01.04.09"
+#define	__IDENT__	"V.01-04ECO10"
+#define	__REV__		"01.04.10"
 
 /*
 **++
@@ -62,6 +62,9 @@
 **
 **	29-NOV-2026	CLD	V.01-04ECO09 / REV: 01.04.09 - s_get_num(): a number beyond the int range is cut to
 **				INT_MIN/INT_MAX, was (int) strtol() - 4294967297 wrapped into 1 second.
+**
+**	29-NOV-2026	CLD	V.01-04ECO10 / REV: 01.04.10 - s_str(): a text of a_bufsz octets or longer is cut to
+**				a_bufsz - 1 octets; its NUL went one octet past the buffer (a_buf[a_bufsz]).
 **--
 */
 
@@ -613,7 +616,7 @@ uint64_t	l_q;
  *   INPUTS:
  *	a_ans, a_rec:	The answer and a record of it
  *	a_tag:		T2R$K_CTL_TAG_*
- *	a_bufsz:	The size of the output buffer
+ *	a_bufsz:	The size of the output buffer, at least 2; a longer text is cut to a_bufsz - 1 octets
  *
  *   OUTPUTS:
  *	a_buf:		The text
@@ -638,7 +641,9 @@ void	*l_val = NULL;
 		*(a_buf + 1) = '\0';
 		}
 	else	{
-		l_len = $MIN(a_bufsz, l_len);
+		if ( l_len >= a_bufsz )						/* Room for the NUL		*/
+			l_len = (unsigned) (a_bufsz - 1);
+
 		memcpy(a_buf, l_val, l_len);
 		a_buf[l_len] = '\0';
 		}
