@@ -1,3 +1,12 @@
+mbusgw-t2r (1.4.10-1) unstable; urgency=medium
+
+  * V.01-04ECO10: mbus-ctl: a number of /CONTINUOUS or /WAIT beyond the int
+    range is cut, not wrapped (4294967297 was 1 second); the text writer of
+    mbus-ctl no longer writes its NUL past the buffer; the control channel of
+    the gateway builds without a -Wstringop-overread warning.
+
+ -- StarLet Squad <zator@yandex.ru>  Mon, 30 Nov 2026 12:00:00 +0000
+
 mbusgw-t2r (1.4.8-1) unstable; urgency=medium
 
   * V.01-04ECO08: the chars and bind settings and the connection selector of

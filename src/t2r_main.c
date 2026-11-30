@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO08"
-#define	__REV__		"01.04.08"
+#define	__IDENT__	"V.01-04ECO10"
+#define	__REV__		"01.04.10"
 
 /*
 **++
@@ -317,6 +317,10 @@
 **				follows. s_chars_lenient() takes a part by s_chars_num() (the same rules). s_settings_process_serials():
 **				a <chars> s_chars_parse() refuses goes to s_chars_lenient() (GCC 14 -O3 saw the outputs unset). The legitimate
 **				values are taken as before (the test tests/t2r_parse_test.c compares the old and new code).
+**
+**	30-NOV-2026	CLD	V.01-04ECO10 / REV: 01.04.10 (package version 1.4.10) - the revision of the package: MBUS-CTL
+**				ECO09 (s_get_num() cuts a number beyond the int range, was a wrap), ECO10 (s_str() wrote its
+**				NUL past the buffer), T2R-CTL ECO05 (s_ctl_putaz() without strnlen()); no change in this module.
 **--
 */
 
