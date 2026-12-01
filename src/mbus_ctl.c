@@ -1,6 +1,6 @@
 #define	__MODULE__	"MBUS-CTL"
-#define	__IDENT__	"V.01-04ECO10"
-#define	__REV__		"01.04.10"
+#define	__IDENT__	"V.01-04ECO11"
+#define	__REV__		"01.04.11"
 
 /*
 **++
@@ -65,6 +65,9 @@
 **
 **	29-NOV-2026	CLD	V.01-04ECO10 / REV: 01.04.10 - s_str(): a text of a_bufsz octets or longer is cut to
 **				a_bufsz - 1 octets; its NUL went one octet past the buffer (a_buf[a_bufsz]).
+**
+**	01-DEC-2026	CLD	V.01-04ECO11 / REV: 01.04.11 - The send() loop of a request ends on 0 too (CTLNOGW with
+**				ECONNRESET), as on -1: a send() of 0 octets left the loop spinning for ever.
 **--
 */
 
@@ -478,9 +481,9 @@ struct timeval	l_tmo = {.tv_sec = MBUS$K_ANSTMO_SEC};
 
 	for (l_off = 0; l_off < l_reqsz; l_off += (size_t) l_sent)
 		{
-		if ( 0 > (l_sent = send(l_sd, a_req->raw + l_off, l_reqsz - l_off, MSG_NOSIGNAL)) )
+		if ( 0 >= (l_sent = send(l_sd, a_req->raw + l_off, l_reqsz - l_off, MSG_NOSIGNAL)) )
 			{
-			l_rc = errno;
+			l_rc = l_sent ? errno : ECONNRESET;			/* 0: nothing has gone, no errno */
 			close(l_sd);
 			return	a_quiet ? (errno = l_rc, T2R$__CTLNOGW) : $PUTMSG_FAO(T2R$__CTLNOGW, a_path, l_rc);
 			}

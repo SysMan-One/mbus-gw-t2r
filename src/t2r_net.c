@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-NET"
-#define	__IDENT__	"V.01-04"
-#define	__REV__		"01.04.00"
+#define	__IDENT__	"V.01-04ECO01"
+#define	__REV__		"01.04.01"
 
 /*
 **++
@@ -110,6 +110,14 @@
 **
 **	23-NOV-2026	CLD	V.01-04 / REV: 01.04.00 - RRL: the product version V.01-04 (package 1.4.0), no code
 **				change in this module.
+**
+**	01-DEC-2026	CLD	V.01-04ECO01 / REV: 01.04.01 - s_net_mbap_rx(): the PDU of a request is 253 octets at most
+**				(MODBUS$SZ_PAYLOAD, the MBAP length field 2..254), was 256: a length field of 255..257 went to
+**				the line as an RTU frame of 257..259 octets (over the 256 of MODBUS RTU; 257 - with the CRC 0x0000). s_net_sendn(): send() with
+**				MSG_DONTWAIT, EAGAIN is "nothing sent yet": a client which sends requests and does not read the
+**				answers held its session thread in send() for ever (a zero window is never timed out by TCP).
+**				While an answer is sent the session polls for POLLOUT only, so the requests piled up behind it
+**				neither spin the loop nor renew <lastio_ts>: after T2R$K_NET_TMO_SEC without progress - NETWRTMO.
 **--
 */
 
@@ -337,7 +345,8 @@ T2R$_DESC	*l_netbuf_dsc = a_session->netbuf_dsc;
  *	a_session:	.datalen is advanced by the has been sent octets
  *
  *   RETURNS:
- *	STS$K_SUCCESS	- a portion has been sent (or nothing is left: ALLSENT is signalled)
+ *	STS$K_SUCCESS	- a portion has been sent, nothing could be sent now (EAGAIN: the client does not read,
+ *			  the caller waits for POLLOUT) or nothing is left (ALLSENT is signalled)
  *	STS$K_WARN	- send() has returned 0 (PEERCLOSE is signalled)
  *	T2R$__NETSYSERR	- send() failed
  */
@@ -353,11 +362,21 @@ T2R$_DESC	*l_netbuf_dsc = a_session->netbuf_dsc;
 
 
 											/* Send a data to socket */
-	if ( !(l_rc = send(a_session->sd, l_netbuf_dsc->data + a_session->datalen, l_netbuf_dsc->len - a_session->datalen, MSG_NOSIGNAL)) )
+	/*
+	 * Never blocks: a client which does not read its answers fills the window, a blocking send() would hold
+	 * the session thread (and its <connlm> slot) for ever. The rest goes out on POLLOUT (T2R$K_STATE_PDU_XMIT).
+	 */
+	if ( !(l_rc = send(a_session->sd, l_netbuf_dsc->data + a_session->datalen, l_netbuf_dsc->len - a_session->datalen,
+			MSG_NOSIGNAL | MSG_DONTWAIT)) )
 		return	$PUTMSG_FAO(T2R$__PEERCLOSE, a_session->sd), STS$K_WARN;
 
 	if ( 0 > l_rc )									/* Check return status */
+		{
+		if ( (errno == EAGAIN) || (errno == EWOULDBLOCK) || (errno == EINTR) )
+			return	STS$K_SUCCESS;						/* Nothing has gone yet: wait for POLLOUT */
+
 		return	$PUTMSG_FAO(T2R$__NETSYSERR, a_session->sd, "send()", l_rc, errno);
+		}
 
 
 	a_session->datalen += l_rc;							/* Adjust data to be send at next iteration ? */
@@ -374,7 +393,7 @@ T2R$_DESC	*l_netbuf_dsc = a_session->netbuf_dsc;
 /*
  *   DESCRIPTION: Receive the next portion of an MBAP ADU into the session buffer. Once the 7-octet
  *	MBAP header is complete, validate the protocol identifier (0) and the length field
- *	(2..MODBUS$SZ_MAXPDU + 1) and set the number of octets which are still to be read.
+ *	(2..MODBUS$SZ_PAYLOAD + 1: unit + function code + 252 octets of data at most) and set the number of octets which are still to be read.
  *
  *   INPUTS:
  *	a_session:	A session context: .sd, .datalen, .netbuf_dsc
@@ -420,8 +439,11 @@ T2R$_DESC	*l_netbuf_dsc = a_session->netbuf_dsc;
 
 	l_len -= 1;									/* Unit field is already there */
 
-	if ( l_len > MODBUS$SZ_MAXPDU )
-		return	$PUTMSG_FAO(T2R$__PDULONG, a_session->sd, l_len, MODBUS$SZ_MAXPDU);
+	/*
+	 * MODBUS: a PDU is 253 octets at most - the RTU frame (unit + PDU + CRC16) must fit into 256 octets.
+	 */
+	if ( l_len > MODBUS$SZ_PAYLOAD )
+		return	$PUTMSG_FAO(T2R$__PDULONG, a_session->sd, l_len, MODBUS$SZ_PAYLOAD);
 
 	if ( l_netbuf_dsc->len == (l_len + MODBUS$SZ_MINMBAP) )			     	/* Is the whole MODBAS PDU in the buffer already ? */
 		return	T2R$__FULLMBAP;
@@ -579,7 +601,9 @@ $DESCRIPTOR_S	(l_rtu_resp_dsc, (2*MODBUS$SZ_MAXPDU));
 			}
 		else if ( (l_session->lastio_ts.tv_sec + T2R$K_NET_TMO_SEC) < l_now.tv_sec)	/* T2R$K_NET_TMO_SEC for read/write of an ADU */
 				{
-				$PUTMSG_FAO(T2R$__NETRDTMO, l_session->sd, l_session->datalen, T2R$K_NET_TMO_SEC);
+				if ( l_session->state == T2R$K_STATE_PDU_XMIT )
+					$PUTMSG_FAO(T2R$__NETWRTMO, l_session->sd, l_netbuf_dsc.len - l_session->datalen, T2R$K_NET_TMO_SEC);
+				else	$PUTMSG_FAO(T2R$__NETRDTMO, l_session->sd, l_session->datalen, T2R$K_NET_TMO_SEC);
 				break;
 				}
 
@@ -643,7 +667,8 @@ $DESCRIPTOR_S	(l_rtu_resp_dsc, (2*MODBUS$SZ_MAXPDU));
 
 
 				l_session->datalen = 0;				/* Set "sent octets" to zero */
-				l_pfd.events |= POLLOUT;			/* Enable checking network socket for output data */
+				l_pfd.events = POLLOUT;				/* Only the output while the answer is sent: a request */
+										/* piled up behind it must not spin the loop	*/
 				l_session->state = T2R$K_STATE_PDU_XMIT;	/* State transition to next state */
 
 				/* FALLTHRU */					/* Try to send the answer immediately */
@@ -651,7 +676,8 @@ $DESCRIPTOR_S	(l_rtu_resp_dsc, (2*MODBUS$SZ_MAXPDU));
 
 				if ( l_session->datalen != l_netbuf_dsc.len )	/* Something is still to be sent ? */
 					{
-					$MBAP_PRINT("Sending", l_netbuf_dsc.data, l_netbuf_dsc.len);
+					if ( !l_session->datalen )		/* Once, not on every retry after EAGAIN */
+						$MBAP_PRINT("Sending", l_netbuf_dsc.data, l_netbuf_dsc.len);
 
 					if ( !(1 & (l_rc = s_net_mbap_tx (l_session))) )
 						break;
@@ -667,7 +693,7 @@ $DESCRIPTOR_S	(l_rtu_resp_dsc, (2*MODBUS$SZ_MAXPDU));
 
 					l_session->nans++;
 
-					l_pfd.events &= ~POLLOUT;		/* we don't need to check on socket for output */
+					l_pfd.events = POLLIN;			/* Wait for the next request again */
 					l_session->state = T2R$K_STATE_READY;	/* Do transition to initial state */
 					l_session->datalen = l_netbuf_dsc.len = 0;
 					clock_gettime(CLOCK_MONOTONIC_COARSE, &l_session->lastio_ts);	/* <idletmo> from the answer */

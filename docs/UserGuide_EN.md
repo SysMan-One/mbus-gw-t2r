@@ -517,9 +517,10 @@ dislikes.**
 | `ALLSENT` | W | Nothing left to send on a TCP connection --- harmless |
 | `BADPROTO` | E | A TCP request has a non-zero MBAP protocol id: the client does not speak MODBUS TCP; the connection is closed |
 | `PDUSHORT` | E | A TCP request is too short to be a MODBUS request; the connection is closed |
-| `PDULONG` | E | A TCP request is longer than 256 octets; the connection is closed |
+| `PDULONG` | E | A TCP request has a MODBUS PDU longer than 253 octets (the MBAP length field is above 254): it does not fit into an RTU frame of 256 octets; the connection is closed. Since V.01-04ECO11 (was 256) |
 | `IDLETMO` | W | A TCP client has been silent for `idletmo` seconds (60 by default); the connection is closed |
 | `NETRDTMO` | E | A TCP client started a request but did not finish it in time; the connection is closed |
+| `NETWRTMO` | E | A TCP client does not read its answers: an answer has not gone in 300 seconds; the connection is closed. Since V.01-04ECO11 (before, such a client held its connection for ever) |
 | `REQFAIL` | W | A request is answered with a MODBUS exception; the previous lines say why |
 | `NETPOLLEV` | W | A TCP connection broke: the client reset it (e.g. the polling program was restarted); the connection is closed |
 | `SESSFAIL` | E | No thread for a new TCP client: too many connections at once (see Troubleshooting); the client is dropped |

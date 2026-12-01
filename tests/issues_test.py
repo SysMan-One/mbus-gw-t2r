@@ -19,6 +19,10 @@
 #		  value: the forms the old sscanf()/atoi() code took are taken with the same meaning (except the port with
 #		  leading zeros, misread before), the bad ones are refused with the column; a sign and a tail after the
 #		  last field were taken by the old code and are refused now on purpose
+#   adu	- V.01-04ECO11: the MBAP requests out of the rules - a request of 2..5 octets to the time stamp unit is not
+#		  answered with a time stamp (its <sa>/<qty> were the leftover of the previous request); a PDU of 254..256
+#		  octets is refused (PDULONG, the connection is closed), 253 goes to the line; a client which sends
+#		  requests and does not read the answers does not hold a session thread in send() and does not spin it
 #   settings	- V.01-03: a file with several mistakes - all are told with their lines (yaLIBCFG schema, CFG-E-...)
 #		  and the file is refused (CFGREJECT); names regardless of case, comments
 #   replug	- the device behind a symlink disappears (the pty master is closed) and comes back (a new pty): the busy
@@ -42,6 +46,8 @@
 #				are CFG-W and are not counted), mode (no default: refused).
 #	29-NOV-2026	CLD	V.01-04ECO09: scan - the end-to-end group over <bind> and <chars> ($SCAN_FAO): 6 + 4 good, 15 + 17 refused values (42)
 #				(the idea and the value list of an independent attempt, RRL's branch scanfao-4895; the texts are ours).
+#	01-DEC-2026	CLD	V.01-04ECO11: adu - a short request to the time stamp unit, a PDU over 253 octets, a client which
+#				does not read (the findings D2, D4, D3 of the review of V.01-04ECO07).
 #
 import argparse, os, pty, random, select, socket, struct, subprocess, sys, tempfile, termios, threading, time, tty
 
@@ -50,7 +56,7 @@ ap.add_argument('--gw', default='./build/mbusgw-t2r')
 ap.add_argument('--port', type=int, default=5602)
 ap.add_argument('--secs', type=int, default=30)
 ap.add_argument('--lategd', type=int, default=100, help='late: <lategd> of the serial, msec (default 100: the 40 msec lateness of the slave + 60 msec)')
-ap.add_argument('test', choices=['icrnl', 'late', 'replug', 'rawreplug', 'gone', 'flow', 'settings', 'scan', 'all'])
+ap.add_argument('test', choices=['icrnl', 'late', 'replug', 'rawreplug', 'gone', 'flow', 'settings', 'scan', 'adu', 'all'])
 a = ap.parse_args()
 GW = os.path.abspath(a.gw)
 TMP = tempfile.mkdtemp(prefix='t2r_issues_')
@@ -698,7 +704,131 @@ def t_scan():
     return res
 
 
-tests = {'icrnl': t_icrnl, 'late': t_late, 'replug': t_replug, 'rawreplug': t_rawreplug, 'gone': t_gone, 'flow': t_flow, 'settings': t_settings, 'scan': t_scan}
+def gw_threads(pid):
+    """[(tid, wchan, syscall nr)] of the gateway's threads; the nr is -1 for a running thread."""
+    out = []
+    for tid in os.listdir(f'/proc/{pid}/task'):
+        try:
+            w = open(f'/proc/{pid}/task/{tid}/wchan').read()
+            sc = open(f'/proc/{pid}/task/{tid}/syscall').read().split()
+            out.append((tid, w, int(sc[0]) if sc and sc[0] != 'running' else -1))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def gw_cpu(pid):
+    st = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
+    return (int(st[11]) + int(st[12])) / os.sysconf('SC_CLK_TCK')		# utime + stime, seconds
+
+
+def t_adu():
+    import platform
+    sendto = {'x86_64': 44, 'aarch64': 206, 'armv7l': 290, 'riscv64': 206}.get(platform.machine(), -2)
+    line = Line()
+    Slave(line, regs={0: 0x1234}, mute=(9,))
+    port = a.port + 9
+    gw = Gateway(line.name, port, iotmo=300, extra='ts_enabled = 1; ts_unit = 7; ts_fncode = 3; ts_base_reg0 = 4096;',
+                 lextra='connlm = 2; idletmo = 30;')
+    mbap = lambda tid, body: struct.pack('>HHH', tid, 0, len(body)) + body
+    res = True
+
+    def ask(body, tid=1, sk=None):
+        """Send one MBAP request; the answer body (unit + PDU), b'' if the gateway closed the connection, None on a timeout."""
+        own = sk is None
+        sk = sk or socket.create_connection(('127.0.0.1', port), timeout=3)
+        try:
+            sk.sendall(mbap(tid, body))
+            hdr = b''
+            while len(hdr) < 6:
+                c = sk.recv(6 - len(hdr))
+                if not c:
+                    return b''
+                hdr += c
+            ln = struct.unpack('>H', hdr[4:6])[0]
+            d = b''
+            while len(d) < ln:
+                c = sk.recv(ln - len(d))
+                if not c:
+                    return b''
+                d += c
+            return d
+        except socket.timeout:
+            return None
+        except ConnectionError:
+            return b''
+        finally:
+            if own:
+                sk.close()
+
+    try:
+        # D2: the whole request to the time stamp unit is answered by the gateway itself (bc 8: 4 registers) ...
+        sk = socket.create_connection(('127.0.0.1', port), timeout=3)
+        d = ask(bytes([7, 3]) + struct.pack('>HH', 4096, 4), 1, sk)
+        ok_ts = d is not None and len(d) == 11 and d[:3] == bytes([7, 3, 8])
+        # ... the same unit + fncode with no <sa>/<qty> in the same session: the leftover of the request above
+        # must not make it a time stamp request; it goes to the line, nobody answers - an exception (0x04)
+        d2 = ask(bytes([7, 3]), 2, sk)
+        sk.close()
+        res &= report('adu/ts-short', ok_ts and d2 is not None and len(d2) == 3 and d2[1] == 0x83,
+                      f'whole request {d.hex() if d else d} (07 03 08 ... expected), 2 octets {d2.hex() if d2 else d2} (an exception 07 83 .. expected)')
+
+        # D4: a PDU of 253 octets goes to the line (unit 9 is mute - an exception, 0x04), 254..256 are refused
+        n0 = gw.count('PDULONG')
+        d = ask(bytes([9, 0x41]) + bytes(252))
+        res &= report('adu/pdu-253', d is not None and len(d) == 3 and d[1] == 0xC1, f'answer {d.hex() if d else d} (an exception 09 c1 .. expected)')
+        for n in (254, 255, 256):
+            d = ask(bytes([9, 0x41]) + bytes(n - 1))
+            res &= report(f'adu/pdu-{n}', d == b'' and gw.count('PDULONG') == n0 + 1,
+                          f'answer {d.hex() if d else d} (closed expected), PDULONG {gw.count("PDULONG") - n0} (1 expected)')
+            n0 = gw.count('PDULONG')
+
+    except (OSError, ConnectionError, AssertionError) as x:
+        res = report('adu', False, f'aborted: {x!r}')
+    finally:
+        gw.stop(); line.close()
+
+    # D3: a client sends requests (FC3 125 registers: 255-octet answers) and never reads. A line of its own: the frames
+    # of 253 octets above leave the fake slave out of step, the requests would wait for <iotmo> instead of filling the window
+    line = Line()
+    sl = Slave(line, regs={0: 0x1234})
+    port += 1
+    gw = Gateway(line.name, port, lextra='connlm = 2; idletmo = 30;')
+    try:
+        sk = socket.create_connection(('127.0.0.1', port), timeout=3)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sk.setblocking(False)
+        req = b''.join(mbap(i & 0xFFFF, bytes([1, 3]) + struct.pack('>HH', 0, 125)) for i in range(64))
+        sent, n, t0, tail = 0, -1, time.monotonic(), req
+        while time.monotonic() - t0 < 60 and n != sl.answered:		# Until the gateway stops serving the client
+            n = sl.answered
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                try:
+                    k = sk.send(tail)				# A partial send: the rest first, never a request cut in two
+                    sent += k
+                    tail = tail[k:] or req
+                except BlockingIOError:
+                    time.sleep(0.05)
+        stalled = n == sl.answered
+        th = gw_threads(gw.p.pid)
+        bad = gw.count('BADPROTO') + gw.count('NETPOLLEV') + gw.count('PDUSHORT')	# Not ended by itself (our close() later is a reset)
+        in_send = [t for t in th if 'sk_stream_wait_memory' in t[1] or t[2] == sendto]
+        c0 = gw_cpu(gw.p.pid); time.sleep(3); dc = gw_cpu(gw.p.pid) - c0
+        other = ask(bytes([1, 3]) + struct.pack('>HH', 0, 1))
+        sk.close()
+        res &= report('adu/noread', stalled and len(th) >= 3 and not bad and not in_send and dc < 0.5 and other is not None and other[:5] == bytes([1, 3, 2, 0x12, 0x34]),
+                      f'stalled {stalled}, {len(th)} threads seen (3+ expected: /proc readable), BADPROTO/NETPOLLEV/PDUSHORT {bad}, '
+                      f'{sent} octets of requests taken, {sl.answered} served, threads in send(): {len(in_send)} (0 expected), CPU {dc:.2f} s in 3 s, '
+                      f'another client {other.hex() if other else other}')
+    except (OSError, ConnectionError, AssertionError) as x:
+        res = report('adu', False, f'aborted: {x!r}')
+    finally:
+        gw.stop(); line.close()
+    return res
+
+
+tests = {'icrnl': t_icrnl, 'late': t_late, 'replug': t_replug, 'rawreplug': t_rawreplug, 'gone': t_gone, 'flow': t_flow, 'settings': t_settings, 'scan': t_scan, 'adu': t_adu}
 rc = all([tests[t]() for t in (tests if a.test == 'all' else [a.test])])
 print(f'logs in {TMP}')
 sys.exit(0 if rc else 1)

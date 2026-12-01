@@ -96,6 +96,9 @@
 **
 **	29-NOV-2026	CLD	V.01-04ECO08 / REV: 01.04.08 - CTLSELCOL is appended: mbus-ctl tells the column where a
 **				connection selector of RESET CONNECTIONS is refused ($SCAN_FAO).
+**
+**	01-DEC-2026	CLD	V.01-04ECO11 / REV: 01.04.11 - NETWRTMO is appended: a TCP client has not taken its answer
+**				(it does not read) in T2R$K_NET_TMO_SEC, the connection is closed.
 **--
 */
 
@@ -245,6 +248,7 @@ $DEF_MSG(T2R, WARN,	CFGDEFAULTS,		"Settings <!AZ>: !UL value(s) not usable, see 
 $DEF_MSG(T2R, ERROR,	CTSOFF,			"[#!SL:<!AC>] CTS has been off for !UL msec --- the request is not sent") \
 $DEF_MSG(T2R, WARN,	TXNOPURGE,		"[#!SL:<!AC>] !AZ, errno: !SL --- the unsent output cannot be discarded, it may still go to the line") \
 $DEF_MSG(T2R, ERROR,	CTLSELCOL,		"Bad connection <!AZ> at column !UL --- give an id, a.b.c.d, a.b.c.d:port or /ALL (see SHOW CONNECTIONS)") \
+$DEF_MSG(T2R, ERROR,	NETWRTMO,		"[#!SL] The answer is not taken (!SL octets left) in !UL seconds --- the client does not read") \
 
 
 

@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-TTY"
-#define	__IDENT__	"V.01-04ECO07"
-#define	__REV__		"01.04.07"
+#define	__IDENT__	"V.01-04ECO08"
+#define	__REV__		"01.04.08"
 
 /*
 **++
@@ -183,6 +183,14 @@
 **	25-NOV-2026	CLD	V.01-04ECO07 / REV: 01.04.07 - s_tty_raw_leftover(): a session which has come before the end of the
 **				wait for CTS of another one goes on behind it, with no wait and no purge of its own. A client reconnecting
 **				every second with CTS off piled up sessions, each waited up to 5 sec.
+**
+**	01-DEC-2026	CLD	V.01-04ECO08 / REV: 01.04.08 - t2r$tty_exec_req(): a request shorter than slave + fncode + sa + qty
+**				(an MBAP length field of 2..5) is not taken by the time stamp hook: its <sa>/<qty> were the leftover
+**				of the previous request in the session buffer, it could be answered with a time stamp. It goes to
+**				the line as any other request. s_tty_rtu_tx(): a request (unit + PDU) longer than 254 octets is refused
+**				(PDULONG), was sent as a frame over 256 octets, above 256 octets with the CRC 0x0000 of
+**				s_modbus_crc_calculate() (T2R-NET V.01-04ECO01 does not let it through, this is the check of the
+**				routine itself).
 **--
 */
 #ifndef	_GNU_SOURCE								/* POLLRDHUP; the musl build gives -D_GNU_SOURCE */
@@ -667,6 +675,9 @@ struct timespec l_inter_pdu_ts, l_start_ts;
 	if ( !a_req_pdu->len )
 		return	$PUTMSG_FAO(T2R$__TXNODATA, a_serial->fd, &a_serial->devname),
 				STS$K_SUCCESS;
+
+	if ( a_req_pdu->len > (MODBUS$SZ_MAXPDU - 2) )				/* unit + PDU + CRC16 <= 256 octets */
+		return	$PUTMSG_FAO(T2R$__PDULONG, a_serial->fd, a_req_pdu->len, MODBUS$SZ_MAXPDU - 2);
 
 	l_len = 0;									/* Total lenght of data to be sent */
 
@@ -2173,8 +2184,9 @@ MODBUS_REQ_T	*l_req_pdu;
 
 	l_req_pdu = (MODBUS_REQ_T *) l_req_dsc->data;
 
-	/* Special hook to process request of local TS */
+	/* Special hook to process request of local TS: <sa> and <qty> are only there in a whole request */
 	if ( ( a_serial->flags & T2R$M_SERIAL_ADDTS )
+	     && ( l_req_dsc->len >= (int) sizeof(MODBUS_REQ_T) )
 	     && ( l_req_pdu->slave == a_serial->ts_unit_nr)
 	     && ( l_req_pdu->fncode == a_serial->ts_fncode)
 	     && ( ntohs(l_req_pdu->sa) == a_serial->ts_base_reg0) )
