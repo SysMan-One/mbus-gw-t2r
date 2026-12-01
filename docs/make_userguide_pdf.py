@@ -103,6 +103,7 @@
 #
 #	29-NOV-2026	CLD	V.01-04ECO08: the version on the cover and the package names 1.4.8; the code CTLSELCOL.
 #	30-NOV-2026	CLD	V.01-04ECO10: the version on the cover and the package names 1.4.10.
+#	01-DEC-2026	CLD	V.01-04ECO11: the version on the cover and the package names 1.4.11; PDULONG (253), NETWRTMO; the cover date December 2026.
 #--
 import sys
 
@@ -133,9 +134,9 @@ pdfmetrics.registerFont(TTFont('MonoB',   FDIR + 'DejaVuSansMono-Bold.ttf'))
 PAGE_W, PAGE_H = A4
 LM, RM, TM, BM = 25*mm, 22*mm, 22*mm, 22*mm
 
-VERSION   = 'V.01-04ECO10'
-PUBDATE_EN = 'November 2026'
-PUBDATE_RU = 'Ноябрь 2026'
+VERSION   = 'V.01-04ECO11'
+PUBDATE_EN = 'December 2026'
+PUBDATE_RU = 'Декабрь 2026'
 ORG       = 'NaPi World & StarLet Squad collaboration'
 
 # ----------------------------------------------------------------------------------------------
@@ -837,8 +838,8 @@ def s_pack_en ():
 		   '<font face="Mono">/etc/openwrt_release</font>): <font face="Mono">.ipk</font> for OpenWrt '
 		   '24.10, <font face="Mono">.apk</font> for OpenWrt 25.12. The package needs nothing else, the '
 		   'router needs no network:'),
-		 C('# opkg install ./mbusgw-t2r_1.4.10-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.10-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.4.11-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.11-*_mipsel_24kc.apk'),
 		 P('The files are at other places than on Debian: the program is '
 		   '<font face="Mono">/usr/sbin/mbusgw-t2r</font>, the settings file is '
 		   '<font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. The service is switched '
@@ -1028,9 +1029,10 @@ def s_pack_en ():
 			('ALLSENT', 'W', 'Nothing left to send on a TCP connection — harmless.'),
 			('BADPROTO', 'E', 'A TCP request has a non-zero MBAP protocol id: the client does not speak MODBUS TCP; the connection is closed.'),
 			('PDUSHORT', 'E', 'A TCP request is too short to be a MODBUS request; the connection is closed.'),
-			('PDULONG', 'E', 'A TCP request is longer than 256 octets; the connection is closed.'),
+			('PDULONG', 'E', 'A TCP request has a MODBUS PDU longer than 253 octets (the MBAP length field is above 254): it does not fit into an RTU frame of 256 octets; the connection is closed. Since V.01-04ECO11 (was 256).'),
 			('IDLETMO', 'W', 'A TCP client has been silent for idletmo seconds (60 by default); the connection is closed.'),
 			('NETRDTMO', 'E', 'A TCP client started a request but did not finish it in time; the connection is closed.'),
+			('NETWRTMO', 'E', 'A TCP client does not read its answers: an answer has not gone in 300 seconds; the connection is closed. Since V.01-04ECO11 (before, such a client held its connection for ever).'),
 			('REQFAIL', 'W', 'A request is answered with a MODBUS exception; the previous lines say why.'),
 			('NETPOLLEV', 'W', 'A TCP connection broke: the client reset it (e.g. the polling program was restarted); the connection is closed.'),
 			('SESSFAIL', 'E', 'No thread for a new TCP client: too many connections at once (see Troubleshooting); the client is dropped.'),
@@ -1486,8 +1488,8 @@ def s_pack_ru ():
 		   'строка <font face="Mono">DISTRIB_ARCH</font> в <font face="Mono">/etc/openwrt_release</font>): '
 		   '<font face="Mono">.ipk</font> для OpenWrt 24.10, <font face="Mono">.apk</font> для OpenWrt 25.12. '
 		   'Пакету больше ничего не нужно, сеть роутеру не нужна.'),
-		 C('# opkg install ./mbusgw-t2r_1.4.10-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.10-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.4.11-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.11-*_mipsel_24kc.apk'),
 		 P('Файлы лежат не там, где на Debian: программа — <font face="Mono">/usr/sbin/mbusgw-t2r</font>, '
 		   'файл настроек — <font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. После '
 		   'установки служба выключена. Настройте файл настроек, затем включите службу и запустите её:'),
@@ -1668,9 +1670,10 @@ def s_pack_ru ():
 			('ALLSENT', 'W', 'На TCP-соединении нечего отправлять — безвредно.'),
 			('BADPROTO', 'E', 'У TCP-запроса ненулевой идентификатор протокола MBAP: клиент говорит не на MODBUS TCP; соединение закрывается.'),
 			('PDUSHORT', 'E', 'TCP-запрос слишком короткий для MODBUS; соединение закрывается.'),
-			('PDULONG', 'E', 'TCP-запрос длиннее 256 октетов; соединение закрывается.'),
+			('PDULONG', 'E', 'В TCP-запросе PDU MODBUS длиннее 253 октетов (поле длины MBAP больше 254): он не помещается в RTU-кадр из 256 октетов; соединение закрывается. С V.01-04ECO11 (было 256).'),
 			('IDLETMO', 'W', 'TCP-клиент молчал idletmo секунд (по умолчанию 60); соединение закрывается.'),
 			('NETRDTMO', 'E', 'TCP-клиент начал запрос, но не закончил его вовремя; соединение закрывается.'),
+			('NETWRTMO', 'E', 'TCP-клиент не читает ответы: ответ не ушёл за 300 секунд; соединение закрывается. С V.01-04ECO11 (раньше такой клиент держал соединение бесконечно).'),
 			('REQFAIL', 'W', 'На запрос ответили исключением MODBUS; причина — в строках выше.'),
 			('NETPOLLEV', 'W', 'TCP-соединение оборвалось: клиент сбросил его (например, перезапустили программу опроса); соединение закрывается.'),
 			('SESSFAIL', 'E', 'Нет потока для нового TCP-клиента: слишком много соединений сразу (см. Траблшутинг); клиент сбрасывается.'),

@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO10"
-#define	__REV__		"01.04.10"
+#define	__IDENT__	"V.01-04ECO11"
+#define	__REV__		"01.04.11"
 
 /*
 **++
@@ -321,6 +321,11 @@
 **	30-NOV-2026	CLD	V.01-04ECO10 / REV: 01.04.10 (package version 1.4.10) - the revision of the package: MBUS-CTL
 **				ECO09 (s_get_num() cuts a number beyond the int range, was a wrap), ECO10 (s_str() wrote its
 **				NUL past the buffer), T2R-CTL ECO05 (s_ctl_putaz() without strnlen()); no change in this module.
+**
+**	01-DEC-2026	CLD	V.01-04ECO11 / REV: 01.04.11 (package version 1.4.11) - the revision of the package: T2R-NET ECO01
+**				(a PDU over 253 octets is refused, PDULONG; send() to the client does not block, NETWRTMO), T2R-TTY
+**				ECO08 (a short request is not taken by the time stamp hook), MBUS-CTL ECO11 (send() of 0); no change
+**				in this module.
 **--
 */
 

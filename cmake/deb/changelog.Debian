@@ -1,3 +1,14 @@
+mbusgw-t2r (1.4.11-1) unstable; urgency=medium
+
+  * V.01-04ECO11: a MODBUS TCP request with a PDU over 253 octets is refused
+    (PDULONG; up to 256 went to the line as a frame over the 256 octets of
+    MODBUS RTU); a request of 2..5 octets to the time stamp unit is not
+    answered with a time stamp; a client which does not read its answers no
+    longer holds its connection for ever (NETWRTMO after 300 seconds);
+    mbus-ctl does not loop on a send() of 0 octets.
+
+ -- StarLet Squad <zator@yandex.ru>  Tue, 01 Dec 2026 12:00:00 +0000
+
 mbusgw-t2r (1.4.10-1) unstable; urgency=medium
 
   * V.01-04ECO10: mbus-ctl: a number of /CONTINUOUS or /WAIT beyond the int
