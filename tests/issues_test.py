@@ -26,6 +26,9 @@
 #		  V.01-04ECO12: an answer to a read with another byte count fails at once (BCMISM, exception 4, no wait for
 #		  iotmo), an exception answer to qty 0 is not taken for one; a short echo of a write is ECHOSHORT; SIGUSR1
 #		  toggles the trace, SIGTERM ends it
+#   devopen	- V.01-04ECO13: at the start only an absent device is retried (DEVABSENT, the TCP port works); a serial port
+#		  without access rights (EACCES) or a file which is not a terminal (ENOTTY) stops its TCP port (TGTOPNERR), the
+#		  other TCP port works; none started - NOLSNRUP and the exit; a busy port (TIOCEXCL) is retried and taken once free
 #   settings	- V.01-03: a file with several mistakes - all are told with their lines (yaLIBCFG schema, CFG-E-...)
 #		  and the file is refused (CFGREJECT); names regardless of case, comments
 #   replug	- the device behind a symlink disappears (the pty master is closed) and comes back (a new pty): the busy
@@ -54,6 +57,7 @@
 #	01-DEC-2026	CLD	V.01-04ECO12: adu - bc-short/bc-long (BCMISM), bc-qty0, echo-short (ECHOSHORT), sigusr1/sigterm (a regression guard of the sigaction()
 #				handler, the mask and SA_RESTART are not tested); Slave
 #				takes <bcd> (a byte count delta per unit) and <echo_short> (units answering a write by 4 octets).
+#	02-DEC-2026	CLD	V.01-04ECO13: devopen - an absent / unusable serial port at the start (the finding D8 of the review).
 #
 import argparse, os, pty, random, select, socket, struct, subprocess, sys, tempfile, termios, threading, time, tty
 
@@ -62,7 +66,7 @@ ap.add_argument('--gw', default='./build/mbusgw-t2r')
 ap.add_argument('--port', type=int, default=5602)
 ap.add_argument('--secs', type=int, default=30)
 ap.add_argument('--lategd', type=int, default=100, help='late: <lategd> of the serial, msec (default 100: the 40 msec lateness of the slave + 60 msec)')
-ap.add_argument('test', choices=['icrnl', 'late', 'replug', 'rawreplug', 'gone', 'flow', 'settings', 'scan', 'adu', 'all'])
+ap.add_argument('test', choices=['icrnl', 'late', 'replug', 'rawreplug', 'gone', 'flow', 'settings', 'scan', 'adu', 'devopen', 'all'])
 a = ap.parse_args()
 GW = os.path.abspath(a.gw)
 TMP = tempfile.mkdtemp(prefix='t2r_issues_')
@@ -890,7 +894,117 @@ def t_adu():
     return res
 
 
-tests = {'icrnl': t_icrnl, 'late': t_late, 'replug': t_replug, 'rawreplug': t_rawreplug, 'gone': t_gone, 'flow': t_flow, 'settings': t_settings, 'scan': t_scan, 'adu': t_adu}
+def t_devopen():
+    res = True
+    port = a.port + 20
+    procs = []
+
+    def start(name, serials):
+        """Start the gateway with one listener per device on port, port+1, ...; wait for it to be up or gone."""
+        conf, log = os.path.join(TMP, f'devopen_{name}.conf'), os.path.join(TMP, f'devopen_{name}.log')
+        ls = ', '.join(f'{{ bind = "TCP:127.0.0.1:{port + i}"; connlm = 2; target = "{d}"; }}' for i, d in enumerate(serials))
+        ss = ', '.join(f'{{ device = "{d}"; chars = "115200, 8, N, 1"; iotmo = 300; rs485 = 0; }}' for d in serials)
+        open(conf, 'w').write(f'listeners = ( {ls} );\nserials = ( {ss} );\n')
+        p = subprocess.Popen([GW, '/settings=' + conf, '/control=NONE'], stdout=open(log, 'w'), stderr=subprocess.STDOUT)
+        procs.append(p)
+        end = time.monotonic() + 10
+        while time.monotonic() < end and p.poll() is None:
+            t = open(log, errors='replace').read()
+            if t.count('LSNRRDY') + t.count('TGTOPNERR') >= len(serials):
+                break
+            time.sleep(0.1)
+        if p.poll() is None and 'LSNRRDY' not in open(log, errors='replace').read():
+            try:
+                p.wait(5)					# None started: it exits (NOLSNRUP)
+            except subprocess.TimeoutExpired:
+                pass
+        return p, log
+
+    def finish(p):
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        return p.returncode
+
+    def can_connect(i):
+        try:
+            socket.create_connection(('127.0.0.1', port + i), timeout=2).close()
+            return True
+        except OSError:
+            return False
+
+    def read_one(i):
+        try:
+            c = Client(port + i)
+            try:
+                return c.read(0)
+            finally:
+                c.close()
+        except (OSError, ConnectionError):
+            return None
+
+    notty = os.path.join(TMP, 'not-a-tty')
+    open(notty, 'w').close()
+    good, noacc, busy = Line(), Line(), Line()
+    Slave(good, regs={0: 0x4242})
+    Slave(busy, regs={0: 0x4343})
+    os.chmod(noacc.name, 0)
+    cases = [('enotty', notty, 'errno: 25')]
+    if os.geteuid():							# root opens a mode 000 node and a TIOCEXCL port anyway
+        cases.append(('eacces', noacc.name, 'errno: 13'))
+    try:
+        for name, dev, err in cases:
+            p, log = start(name, [dev])
+            rc = p.poll()
+            t = open(log, errors='replace').read()
+            res &= report(f'devopen/{name}', rc is not None and rc != 0 and err in t and 'TGTOPNERR' in t and 'NOLSNRUP' in t
+                          and 'DEVABSENT' not in t, f'exit {rc} (a failure expected), "{err}" {err in t}, TGTOPNERR {"TGTOPNERR" in t}, '
+                          f'NOLSNRUP {"NOLSNRUP" in t}, DEVABSENT {"DEVABSENT" in t} (no)')
+            finish(p)
+
+        p, log = start('mixed', [good.name, cases[-1][1]])
+        d, ok1 = read_one(0), can_connect(1)
+        t = open(log, errors='replace').read()
+        res &= report('devopen/mixed', p.poll() is None and d is not None and d[0] and d[1][3:5] == b'\x42\x42' and not ok1
+                      and t.count('TGTOPNERR') == 1 and t.count('LSNRRDY') == 1,
+                      f'running {p.poll() is None}, good port answer {d}, bad port connects {ok1} (no), '
+                      f'TGTOPNERR {t.count("TGTOPNERR")} (1), LSNRRDY {t.count("LSNRRDY")} (1)')
+        finish(p)
+
+        p, log = start('absent', [os.path.join(TMP, 'no-such-tty')])
+        ok0 = can_connect(0)
+        t = open(log, errors='replace').read()
+        res &= report('devopen/absent', p.poll() is None and ok0 and 'DEVABSENT' in t and 'TGTOPNERR' not in t,
+                      f'running {p.poll() is None}, port connects {ok0}, DEVABSENT {"DEVABSENT" in t}, TGTOPNERR {"TGTOPNERR" in t} (no)')
+        finish(p)
+
+        if os.geteuid():						# Busy (another holder's TIOCEXCL, EBUSY): retried, taken once free
+            import fcntl
+            fcntl.ioctl(busy.s, termios.TIOCEXCL)
+            p, log = start('busy', [busy.name])
+            t0 = open(log, errors='replace').read()
+            fcntl.ioctl(busy.s, termios.TIOCNXCL)
+            end, d = time.monotonic() + 5, None
+            while time.monotonic() < end and 'DEVREADY' not in open(log, errors='replace').read():
+                time.sleep(0.1)
+            d = read_one(0)
+            res &= report('devopen/busy', p.poll() is None and 'errno: 16' in t0 and 'DEVABSENT' in t0 and 'TGTOPNERR' not in t0
+                          and d is not None and d[0] and d[1][3:5] == b'\x43\x43',
+                          f'at the start: errno 16 {"errno: 16" in t0}, DEVABSENT {"DEVABSENT" in t0}, TGTOPNERR {"TGTOPNERR" in t0} (no); '
+                          f'after the release: answer {d}')
+            finish(p)
+    finally:
+        for p in procs:
+            finish(p)
+        good.close(); noacc.close(); busy.close()
+    return res
+
+
+tests = {'icrnl': t_icrnl, 'late': t_late, 'replug': t_replug, 'rawreplug': t_rawreplug, 'gone': t_gone, 'flow': t_flow, 'settings': t_settings, 'scan': t_scan, 'adu': t_adu, 'devopen': t_devopen}
 rc = all([tests[t]() for t in (tests if a.test == 'all' else [a.test])])
 print(f'logs in {TMP}')
 sys.exit(0 if rc else 1)

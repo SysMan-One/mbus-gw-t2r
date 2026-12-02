@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO12"
-#define	__REV__		"01.04.12"
+#define	__IDENT__	"V.01-04ECO13"
+#define	__REV__		"01.04.13"
 
 /*
 **++
@@ -333,6 +333,10 @@
 **				header alone, the unused ASCII converters are removed), T2R-TTY ECO09 (ECHOSHORT, BCMISM), T2R-NET
 **				ECO02, T2R-CTL ECO06, MBUS-CTL ECO12 (the flags from t2r_defs.h). main(): a sleep() cut by the signal
 **				is not slept to its end before <g_exit_flag> is looked at.
+**
+**	02-DEC-2026	CLD	V.01-04ECO13 / REV: 01.04.13 (package version 1.4.13) - the revision of the package: T2R-TTY ECO10 (a
+**				serial port which cannot be used at the start - no access rights, not a terminal, a wrong path - stops its
+**				TCP port, TGTOPNERR; any other failure is retried as before, DEVABSENT); no change in this module.
 **--
 */
 

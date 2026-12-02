@@ -83,6 +83,9 @@
 **
 **	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 - <g_exit_flag>, <g_trace> are volatile sig_atomic_t (they were int: the
 **				signal handler sets them, the threads read them) and are declared here, not in each module.
+**
+**	02-DEC-2026	CLD	V.01-04ECO13 / REV: 01.04.13 - .openerr of T2R$_SERIAL (t2r$tty_open() tells an absent device from
+**				one which cannot be used).
 **--
 */
 
@@ -254,6 +257,7 @@ typedef struct	t2r$_serial {
 		int	usbser,						/* A port of the usb-serial core, see s_tty_is_usbserial() */
 			cts_seen;					/* CTS has been seen on: an "off" of it can be trusted */
 		int	nodev;						/* The device is absent or lost: .fd = -1, reopen by .devname */
+		int	openerr;					/* errno of the last failed s_tty_open(), 0 - it has opened */
 		int	raw_left;					/* A RAW session may have left its output, see s_tty_raw_leftover() */
 	struct timespec	raw_end,					/* CLOCK_MONOTONIC of the end of that session */
 			raw_wait;					/* - of the end of the last wait for CTS at a start */

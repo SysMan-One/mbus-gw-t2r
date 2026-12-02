@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-TTY"
-#define	__IDENT__	"V.01-04ECO09"
-#define	__REV__		"01.04.09"
+#define	__IDENT__	"V.01-04ECO10"
+#define	__REV__		"01.04.10"
 
 /*
 **++
@@ -200,6 +200,13 @@
 **				short answer passed as a success, or a CRC16ERR (a longer one, cut at the expected length). An echo of
 **				a write with fewer than 4 octets after the function code (or a request so short) is told by ECHOSHORT,
 **				was ECHOMISM with the octets past the frame. <g_exit_flag>, <g_trace> come from t2r_defs.h.
+**
+**	02-DEC-2026	CLD	V.01-04ECO10 / REV: 01.04.10 - t2r$tty_open(): a serial port which cannot be used at the start - no
+**				access rights (EACCES, EPERM), not a terminal (ENOTTY), a wrong path (ENOTDIR, EISDIR, ELOOP,
+**				ENAMETOOLONG), EINVAL - is returned (s_tty_unusable_errno()): its TCP port is not started (TGTOPNERR).
+**				Any other failure is absent as before (DEVABSENT, retried): no node, gone, busy, an adapter still
+**				enumerating. It was DEVABSENT for any failure, a mistake in the settings went unnoticed. s_tty_open()
+**				keeps the errno in .openerr.
 **--
 */
 #ifndef	_GNU_SOURCE								/* POLLRDHUP; the musl build gives -D_GNU_SOURCE */
@@ -411,6 +418,41 @@ static inline int s_tty_gone_errno (
 		)
 {
 	return	(a_errno == EIO) || (a_errno == ENODEV) || (a_errno == ENXIO);
+}
+
+
+/*
+ *   DESCRIPTION: Tell whether an errno of the opening of a serial port at the start is a mistake of the
+ *	settings or of the system set up, which will not go by itself: no access rights, not a terminal,
+ *	a wrong path. Anything else means "not there now" and is retried: the node is missing (an USB
+ *	adapter not plugged in yet), the device has gone, is held by another program, or its driver has
+ *	failed a request to an adapter which is still enumerating (EPROTO, ETIMEDOUT, EPIPE ...).
+ *
+ *   INPUTS:
+ *	a_errno:	The errno
+ *
+ *   RETURNS:
+ *	1 - EACCES, EPERM, ENOTTY, EINVAL, ENOTDIR, EISDIR, ELOOP, ENAMETOOLONG; 0 - anything else
+ */
+static inline int s_tty_unusable_errno (
+		int	a_errno
+		)
+{
+	switch ( a_errno )
+		{
+		case	EACCES:
+		case	EPERM:
+		case	ENOTTY:
+		case	EINVAL:
+		case	ENOTDIR:
+		case	EISDIR:
+		case	ELOOP:
+		case	ENAMETOOLONG:
+			return	1;
+
+		default:
+			return	0;
+		}
 }
 
 
@@ -1372,7 +1414,7 @@ static int s_tty_open (
 			       )
 {
 speed_t l_speed = -1;
-int	l_flags = 0, l_rc;
+int	l_flags = 0, l_rc, l_err;
 struct termios l_tios;
 struct timespec l_settle_ts = {.tv_nsec = T2R$K_SETTLE_MSEC * 1000000L};
 
@@ -1383,14 +1425,14 @@ struct timespec l_settle_ts = {.tv_nsec = T2R$K_SETTLE_MSEC * 1000000L};
 #endif
 
 	if ( 0 > (a_serial->fd = open($ASCPTR(&a_serial->devname), l_flags)) )	/* sts is NUL-terminated */
-		return	$SIGQ(a_quiet, T2R$__DEVOPNERR, &a_serial->devname, errno);
+		return	a_serial->openerr = l_err = errno, $SIGQ(a_quiet, T2R$__DEVOPNERR, &a_serial->devname, l_err);
 
 	a_serial->usbser = s_tty_is_usbserial (a_serial->fd);
 	memset(&a_serial->savedtios, 0, sizeof(struct termios));
 
-	if ( (l_rc = tcgetattr(a_serial->fd , &a_serial->savedtios)) )
-		return	close(a_serial->fd), a_serial->fd = -1,
-			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "tcgetattr()", l_rc, errno);
+	if ( (l_rc = tcgetattr(a_serial->fd , &a_serial->savedtios)) )		/* ENOTTY: not a serial port */
+		return	a_serial->openerr = l_err = errno, close(a_serial->fd), a_serial->fd = -1,
+			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "tcgetattr()", l_rc, l_err);
 
 	a_serial->tios = a_serial->savedtios;						/* Make local copy */
 
@@ -1402,12 +1444,12 @@ struct timespec l_settle_ts = {.tv_nsec = T2R$K_SETTLE_MSEC * 1000000L};
 	l_speed = s_tty_speed2bits (a_serial->baud);					/* Translate bauds to internal representative */
 
 	if ( 0 > ( l_rc = cfsetispeed(&a_serial->tios, l_speed)) )			/* Set line rate */
-		return	close(a_serial->fd ), a_serial->fd = -1,
-			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "cfsetispeed()", l_rc, errno);
+		return	a_serial->openerr = l_err = errno, close(a_serial->fd ), a_serial->fd = -1,
+			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "cfsetispeed()", l_rc, l_err);
 
 	if ( 0 > ( l_rc = cfsetospeed(&a_serial->tios, l_speed)) )			/* Set line rate */
-		return	close(a_serial->fd ), a_serial->fd = -1,
-			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "cfsetospeed()", l_rc, errno);
+		return	a_serial->openerr = l_err = errno, close(a_serial->fd ), a_serial->fd = -1,
+			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "cfsetospeed()", l_rc, l_err);
 
 
 	/* C_CFLAG      Control options
@@ -1492,8 +1534,8 @@ struct timespec l_settle_ts = {.tv_nsec = T2R$K_SETTLE_MSEC * 1000000L};
 	a_serial->tios.c_cc[VTIME] = 0;
 
 	if ( tcsetattr(a_serial->fd, TCSANOW, &a_serial->tios) < 0 )
-		return	close(a_serial->fd), a_serial->fd = -1,
-			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "tcsetattr()", -1, errno);
+		return	a_serial->openerr = l_err = errno, close(a_serial->fd), a_serial->fd = -1,
+			$SIGQ(a_quiet, T2R$__DEVSYSERR, &a_serial->devname, "tcsetattr()", -1, l_err);
 
 	/*
 	 * tcsetattr() succeeds when ANY of the changes is taken, so CRTSCTS is read back: a driver may refuse
@@ -1539,6 +1581,8 @@ struct timespec l_settle_ts = {.tv_nsec = T2R$K_SETTLE_MSEC * 1000000L};
 	 */
 	nanosleep(&l_settle_ts, NULL);
 	tcflush(a_serial->fd, TCIOFLUSH);
+
+	a_serial->openerr = 0;
 
 	return	STS$K_SUCCESS;
 }
@@ -1913,9 +1957,11 @@ uint8_t		*l_valptr;
 /*
  *   DESCRIPTION: Under the device lock, open and set up the serial line if it is not initialized
  *	yet; on success the state becomes READY and DEVREADY is signalled. An already initialized
- *	device is left as is (DEVINIT). A device which cannot be opened (the USB adapter is not
- *	plugged in yet) is taken as absent: the state becomes READY with .nodev set, DEVABSENT is
- *	signalled, the device is reopened by s_tty_reopen() later.
+ *	device is left as is (DEVINIT). A device which cannot be used (s_tty_unusable_errno(): no access
+ *	rights, not a terminal, a wrong path) is returned as is: the state stays IDLE and the caller
+ *	does not start the TCP port (TGTOPNERR). Any other failure (the USB adapter is not plugged in
+ *	yet, the port is busy, the adapter is still enumerating) is taken as absent: the state becomes
+ *	READY with .nodev set, DEVABSENT is signalled, the device is reopened by s_tty_reopen() later.
  *
  *   INPUTS:
  *	a_serial:	A context of the serial line
@@ -1927,8 +1973,8 @@ uint8_t		*l_valptr;
  *   RETURNS:
  *	T2R$__DEVINIERR	- the device lock is not taken
  *	T2R$__DEVINIT	- the device is already initialized (a success-level code)
- *	T2R$__DEVABSENT	- the device cannot be opened now, it will be retried (a warning)
- *	otherwise	- the s_tty_open() status
+ *	T2R$__DEVABSENT	- the device is not there now, it will be retried (a warning)
+ *	otherwise	- the s_tty_open() status: DEVOPNERR, DEVSYSERR - the device cannot be used
  */
 int	t2r$tty_open (
 			       T2R$_SERIAL	*a_serial
@@ -1947,6 +1993,8 @@ int	l_rc, l_waited;
 		$PUTMSG_FAO(T2R$__DEVREADY, &a_serial->devname, a_serial->baud, a_serial->anstmo_msec,
 			a_serial->inter_pdu_usec);
 		}
+	else if ( s_tty_unusable_errno (a_serial->openerr) )
+		;									/* Cannot be used: the s_tty_open() status */
 	else	{									/* Absent: the listener works, the device */
 		struct timespec l_now_ts;						/* is reopened by s_tty_reopen()		*/
 

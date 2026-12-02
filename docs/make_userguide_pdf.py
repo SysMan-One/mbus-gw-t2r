@@ -106,6 +106,7 @@
 #	01-DEC-2026	CLD	V.01-04ECO11: the version on the cover and the package names 1.4.11; PDULONG (253), NETWRTMO; the cover date December 2026.
 #	01-DEC-2026	CLD	V.01-04ECO12: ECHOSHORT, BCMISM in the message tables, BCMISM in the troubleshooting (EN, RU); REQSHORT unused.
 #	02-DEC-2026	CLD	V.01-04ECO12: the version on the cover and the package names 1.4.12.
+#	02-DEC-2026	CLD	V.01-04ECO13: DEVABSENT, TGTOPNERR, DEVOPNERR errno 13 - an unusable serial port stops its TCP port.
 #--
 import sys
 
@@ -931,12 +932,14 @@ def s_pack_en ():
 			('%T2R-E-DEVLOST, ...', 'The USB adapter has gone (unplugged, a hub reset, a power dip); the clients '
 				'get the exception 10. Nothing to do if it comes back: DEVREADY follows. If not: dmesg | tail, '
 				'the cable, the power; if it came back under another ttyUSB number, use a permanent name (3.1).'),
-			('%T2R-W-DEVABSENT, ...', 'At the start the serial port could not be opened (the line above says '
+			('%T2R-W-DEVABSENT, ...', 'At the start the serial port was not there or was busy (the line above says '
 				'why); its TCP port works and answers the exception 10. Plug in the adapter, or fix device.'),
 			('The client gets the exception 0x0A (10)', 'The serial port of this TCP port is absent or lost: '
 				'see DEVLOST, DEVABSENT.'),
 			('%T2R-E-DEVOPNERR, ... errno: 13', 'Permission denied. Run with sudo, or add yourself '
-				'to the dialout group.'),
+				'to the dialout group. Since V.01-04ECO13 this TCP port is not opened (TGTOPNERR); if no TCP port '
+				'is opened at all, the gateway exits (NOLSNRUP) --- under systemd or procd it is started again '
+				'every 5 seconds and comes up once the rights are fixed.'),
 			('%T2R-E-DEVOPNERR, ... errno: 16', 'The port is busy. Find the holder: '
 				'sudo fuser /dev/ttyUSB0, and stop it.'),
 			('%T2R-E-NOANSWER, ...', 'The request went out, nothing came back: 1) a wrong slave '
@@ -1044,7 +1047,7 @@ def s_pack_en ():
 			('NETPOLLEV', 'W', 'A TCP connection broke: the client reset it (e.g. the polling program was restarted); the connection is closed.'),
 			('SESSFAIL', 'E', 'No thread for a new TCP client: too many connections at once (see Troubleshooting); the client is dropped.'),
 			('LSNRABRT', 'W', 'A TCP listener is stopped — normal at the gateway exit.'),
-			('TGTOPNERR', 'E', 'A TCP port is not opened because its serial port cannot be set up; the previous line says why. An absent device does not stop the TCP port since X.00-13ECO09 (DEVABSENT).'),
+			('TGTOPNERR', 'E', 'A TCP port is not opened because its serial port cannot be used: no access rights (errno 1, 13), not a serial port (tcgetattr(), errno 25), a wrong path (errno 20, 21, 36, 40); the previous line says why. Any other failure (an absent or busy device, an adapter still starting) does not stop the TCP port (DEVABSENT); before V.01-04ECO13 no open failure did.'),
 			('NOLSNRUP', 'E', 'Not a single TCP port could be opened; the gateway stops.'),
 			('NOROOM', 'E', 'An answer does not fit into the buffer — an internal error, please report it.'),
 			('MBAPLEN', 'E', 'The MBAP length field does not match the received data; the request is rejected.'),
@@ -1092,7 +1095,7 @@ def s_pack_en ():
 			('LATEANS', 'W', 'After a failed request something came from the line within lategd --- a late answer; it is dropped.'),
 			('LATEPRETX', 'W', 'Something came from the line just before a request was sent --- a late answer to an earlier request; it is dropped.'),
 			('DEVLOST', 'E', 'The serial port has gone (an USB adapter unplugged); it is closed and opened again every second, the requests get exception 10 meanwhile.'),
-			('DEVABSENT', 'W', 'The serial port cannot be opened at the start; the TCP port works anyway, the serial port is opened every second.'),
+			('DEVABSENT', 'W', 'The serial port is not there at the start (no such file, the adapter has gone), is busy or is still starting; the TCP port works anyway, the serial port is opened every second. No access rights, not a serial port or a wrong path stop the TCP port (TGTOPNERR).'),
 			('CTLREADY', 'S', 'The control channel for mbus-ctl is open; the socket file is shown.'),
 			('CTLOFF', 'I', 'The control channel is switched off by /control=NONE; mbus-ctl cannot reach this gateway.'),
 			('CTLBUSY', 'W', 'Another running gateway already uses this socket file; this one works without the control channel. Give each gateway its own /control=&lt;file&gt;.'),
@@ -1583,12 +1586,14 @@ def s_pack_ru ():
 			('%T2R-E-DEVLOST, ...', 'USB-адаптер пропал (выдернут, сброс хаба, просадка питания); клиенты '
 				'получают исключение 10. Если вернётся — ничего делать не нужно, следом будет DEVREADY. Если нет: '
 				'dmesg | tail, кабель, питание; если вернулся под другим номером ttyUSB — постоянное имя (3.1).'),
-			('%T2R-W-DEVABSENT, ...', 'При старте последовательный порт не открылся (почему — в строке выше); '
+			('%T2R-W-DEVABSENT, ...', 'При старте последовательного порта не было или он был занят (почему — в строке выше); '
 				'его TCP-порт работает и отвечает исключением 10. Подключите адаптер или поправьте device.'),
 			('Клиент получает исключение 0x0A (10)', 'Последовательного порта этого TCP-порта нет или он '
 				'пропал: см. DEVLOST, DEVABSENT.'),
 			('%T2R-E-DEVOPNERR, ... errno: 13', 'Нет прав доступа. Запустите под sudo или '
-				'добавьте себя в группу dialout.'),
+				'добавьте себя в группу dialout. С V.01-04ECO13 этот TCP-порт не открывается (TGTOPNERR); если не '
+				'открылся ни один TCP-порт, шлюз завершается (NOLSNRUP) — под systemd или procd он запускается '
+				'снова каждые 5 секунд и заработает, когда права исправят.'),
 			('%T2R-E-DEVOPNERR, ... errno: 16', 'Порт занят. Найдите держателя: '
 				'sudo fuser /dev/ttyUSB0, и остановите его.'),
 			('%T2R-E-NOANSWER, ...', 'Запрос ушёл, ответа нет: 1) неверный адрес ведомого в '
@@ -1692,7 +1697,7 @@ def s_pack_ru ():
 			('NETPOLLEV', 'W', 'TCP-соединение оборвалось: клиент сбросил его (например, перезапустили программу опроса); соединение закрывается.'),
 			('SESSFAIL', 'E', 'Нет потока для нового TCP-клиента: слишком много соединений сразу (см. Траблшутинг); клиент сбрасывается.'),
 			('LSNRABRT', 'W', 'TCP-порт закрыт — при остановке шлюза это нормально.'),
-			('TGTOPNERR', 'E', 'TCP-порт не открыт, потому что не удалось подготовить его последовательный порт; причина — в строке выше. С X.00-13ECO09 отсутствие устройства TCP-порт не останавливает (DEVABSENT).'),
+			('TGTOPNERR', 'E', 'TCP-порт не открыт, потому что его последовательный порт нельзя использовать: нет прав (errno 1, 13), это не последовательный порт (tcgetattr(), errno 25), неверный путь (errno 20, 21, 36, 40); причина — в строке выше. Любая другая ошибка (нет устройства, занято, адаптер ещё запускается) TCP-порт не останавливает (DEVABSENT); до V.01-04ECO13 его не останавливала никакая ошибка открытия.'),
 			('NOLSNRUP', 'E', 'Не открылся ни один TCP-порт; шлюз останавливается.'),
 			('NOROOM', 'E', 'Ответ не помещается в буфер — внутренняя ошибка, сообщите о ней.'),
 			('MBAPLEN', 'E', 'Поле длины MBAP не совпадает с принятыми данными; запрос отклоняется.'),
@@ -1740,7 +1745,7 @@ def s_pack_ru ():
 			('LATEANS', 'W', 'После неудачного запроса за lategd из линии что-то пришло — опоздавший ответ; он выброшен.'),
 			('LATEPRETX', 'W', 'Перед отправкой запроса из линии что-то пришло — опоздавший ответ на прежний запрос; он выброшен.'),
 			('DEVLOST', 'E', 'Последовательный порт пропал (выдернут USB-адаптер); он закрыт и открывается снова раз в секунду, запросы пока получают исключение 10.'),
-			('DEVABSENT', 'W', 'При старте последовательный порт не открылся; TCP-порт всё равно работает, порт открывается раз в секунду.'),
+			('DEVABSENT', 'W', 'При старте последовательного порта нет (нет такого файла, адаптер пропал), он занят или ещё запускается; TCP-порт всё равно работает, порт открывается раз в секунду. Нет прав, не последовательный порт или неверный путь — TCP-порт останавливается (TGTOPNERR).'),
 			('CTLREADY', 'S', 'Канал управления для mbus-ctl открыт; показан файл-сокет.'),
 			('CTLOFF', 'I', 'Канал управления выключен опцией /control=NONE; mbus-ctl до этого шлюза не достучится.'),
 			('CTLBUSY', 'W', 'Этим файлом-сокетом уже пользуется другой работающий шлюз; этот работает без канала управления. Дайте каждому шлюзу свой /control=&lt;файл&gt;.'),
