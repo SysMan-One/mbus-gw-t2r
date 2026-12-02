@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MODBUS"
-#define	__IDENT__	"X.00-12ECO01"
-#define	__REV__		"00.12.01"
+#define	__IDENT__	"V.01-04ECO01"
+#define	__REV__		"01.04.01"
 
 /*
 **++
@@ -42,6 +42,11 @@
 **	14-OCT-2026	RRL	X.00-12ECO01 / REV: 00.12.01 - The routine headers are brought in line with the code
 **				(descriptor parameters, real status codes); t2r$rtu_pdu2ascii() checks the
 **				capacity of the output buffer (NOROOM) before hex2bin().
+**
+**	01-DEC-2026	CLD	V.01-04ECO01 / REV: 01.04.01 - t2r$mbap_print(): an ADU of the MBAP header alone (7 octets) is not
+**				shown - the function code was read one octet past the data. t2r$ascii_pdu2rtu(), t2r$rtu_pdu2ascii()
+**				are removed: never called, no prototypes, the names were inverted against the bodies. <g_exit_flag>,
+**				<g_trace> come from t2r_defs.h.
 **--
 */
 
@@ -59,8 +64,6 @@
 #include	"t2r_msgs.h"
 #include	"t2r_modbus.h"
 
-
-extern int	g_exit_flag, g_trace;
 
 const unsigned short g_modbus_crc16_table[] = {
 	  0x0000, 0xc0c1, 0xc181, 0x0140, 0xc301, 0x03c0, 0x0280, 0xc241,
@@ -194,7 +197,7 @@ const char *t2r$modbus_exc2str(
  *	a_pref:		A prefix text for the dump ("Rcvd", "Sent", ...)
  *	a_data:		An address of the ADU
  *	a_datalen:	An actual length of the ADU in octets; nothing is shown for an ADU shorter
- *			than the MBAP header
+ *			than the MBAP header + the function code (8 octets)
  *
  *   IMPLICIT INPUTS:
  *	g_trace
@@ -220,7 +223,7 @@ uint16_t	l_txid, l_proto, l_len;
 int	l_dumplen;
 char	l_buf[(MODBUS$SZ_MAXPDU * 2) + 1] = {0};				/* __util$bin2hex() puts 2*len + 1 octets ! */
 
-	if ( (!a_data) || (a_datalen < MODBUS$SZ_MINMBAP) )			/* Nothing to show or a truncated header */
+	if ( (!a_data) || (a_datalen < (MODBUS$SZ_MINMBAP + 1)) )		/* Nothing to show, a truncated header or no fncode */
 		return;
 
 	l_txid  = ntohs(l_mbap->txid);
@@ -417,117 +420,6 @@ MODBUS_ADU_T *l_mbap = (MODBUS_ADU_T *) l_dst_dsc->data;
 	l_mbap->len = htons(l_src_dsc->len);					/* Correct .len field of the MBAP header */
 
 	l_dst_dsc->len  = MODBUS$SZ_MBAPHDR + l_src_dsc->len;			/* Adjust data length in the output buffer */
-
-	return	STS$K_SUCCESS;
-}
-
-
-
-
-
-/*
- *   DESCRIPTION: Convert MODBUS PDU (in binary representation) to ASCII format:
- *	- got octet string: 0x01 0x03 0x00 0x00 0x00 0x01 0xFB
- *	- out ASCII string: ':'_"010300000001FB"_"0D0A" (concatenation symbol "_" - is for readability purpose)
- *	NOTE: the name is inverted against the body (binary -> ASCII); there are no callers yet.
- *
- *   INPUTS:
- *	a_src_dsc:	A binary PDU (.data, .len)
- *	a_dst_dsc:	.sz - a capacity of the output buffer
- *
- *   OUTPUTS:
- *	a_dst_dsc:	.data - ':'<hex><CR><LF>, .len
- *
- *   RETURNS:
- *	STS$K_SUCCESS
- *	STS$K_ERROR	- no room in the output buffer (no diagnostic)
- */
-int t2r$ascii_pdu2rtu (
-		const void	*a_src_dsc,
-			void	*a_dst_dsc
-		)
-{
-const T2R$_DESC	*l_src_dsc = a_src_dsc;
-T2R$_DESC	*l_dst_dsc = a_dst_dsc;
-int	l_len;
-char	*l_dst;
-
-	l_len = l_src_dsc->len * 2;							/* Compute length of hex string */
-
-
-	if ( (l_len + 1 + 2) > l_dst_dsc->sz  )						/* Is there space for ':'_<hex_string>_<CR><LF> ? */
-		return	STS$K_ERROR;
-
-	l_dst = l_dst_dsc->data;
-
-	*(l_dst++) = ':';								/* Prefix of HEX data */
-	__util$bin2hex (l_src_dsc->data, l_dst, l_src_dsc->len);			/* Convert octet string to hex string */
-	l_dst += (l_src_dsc->len * 2);							/* Point <l_dst> to end of "ascii" data */
-
-	*(l_dst++) = '\r';								/* Final <CR><LF> p[air */
-	*(l_dst++) = '\n';
-
-	l_dst_dsc->len = l_len + 1 + 2;							/* Adjust output data length */
-
-	return	STS$K_SUCCESS;
-}
-
-
-
-
-/*
- *   DESCRIPTION: Convert MODBUS ASCII string to MODBUS PDU
- *	- get ASCII string: ':010300000001FB0D0A"
- *	- out octet string: 0x01 0x03 0x00 0x00 0x00 0x01 0xFB (remove leading ':' and <CR><LF> sequence)
- *	NOTE: the name is inverted against the body (ASCII -> binary); there are no callers yet.
- *
- *   INPUTS:
- *	a_src_dsc:	An ASCII frame ':'<hex><CR><LF> (.data, .len)
- *	a_dst_dsc:	.sz - a capacity of the output buffer
- *
- *   OUTPUTS:
- *	a_dst_dsc:	.data - the binary PDU, .len
- *
- *   RETURNS:
- *	STS$K_SUCCESS
- *	T2R$__REQSHORT	- the frame is shorter than 3 octets
- *	T2R$__NOROOM	- the binary PDU does not fit into the output buffer
- *	STS$K_ERROR	- no ':' prefix or no <CR><LF> trailer
- */
-int t2r$rtu_pdu2ascii (
-		const void	*a_src_dsc,
-			void	*a_dst_dsc
-		)
-{
-const T2R$_DESC	*l_src_dsc = a_src_dsc;
-T2R$_DESC	*l_dst_dsc = a_dst_dsc;
-int l_len;
-const char	*l_src;
-
-
-	/* Sanity checks for correct framing  */
-	if ( l_src_dsc->len < 3 )							/* Too short ? */
-		return	$PUTMSG_FAO(T2R$__REQSHORT, l_src_dsc->len, 3);
-
-	l_src = l_src_dsc->data;
-
-	if ( *l_src != ':' )								/* Check for prefix ':' */
-		return	STS$K_ERROR;
-
-	if ( (*(l_src + l_src_dsc->len - 2) != '\r') || (*(l_src + l_src_dsc->len - 1) != '\n') )	/* Invalid termination sequence */
-		return	STS$K_ERROR;
-
-
-
-	l_len = l_src_dsc->len - 1 - 2;							/* Compute a length of hex part of the MODBUS PDU */
-	l_src++;									/* Advance pointer to hex part */
-
-	if ( (l_len / 2) > l_dst_dsc->sz )						/* Must fit into the output buffer */
-		return	$PUTMSG_FAO(T2R$__NOROOM, l_len / 2, l_dst_dsc->sz);
-
-	__util$hex2bin (l_src, l_dst_dsc->data, l_len);
-
-	l_dst_dsc->len = l_len / 2;
 
 	return	STS$K_SUCCESS;
 }

@@ -1,6 +1,6 @@
 #define	__MODULE__	"MBUS-CTL"
-#define	__IDENT__	"V.01-04ECO11"
-#define	__REV__		"01.04.11"
+#define	__IDENT__	"V.01-04ECO12"
+#define	__REV__		"01.04.12"
 
 /*
 **++
@@ -68,6 +68,8 @@
 **
 **	01-DEC-2026	CLD	V.01-04ECO11 / REV: 01.04.11 - The send() loop of a request ends on 0 too (CTLNOGW with
 **				ECONNRESET), as on -1: a send() of 0 octets left the loop spinning for ever.
+**
+**	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 - <g_trace> is volatile sig_atomic_t, as t2r_defs.h declares it now.
 **--
 */
 
@@ -103,7 +105,7 @@
 #define	__ARCH__NAME__	"VAX"
 #endif
 
-int	g_trace = 0;								/* t2r_defs.h refers to it */
+volatile sig_atomic_t	g_trace = 0;						/* t2r_defs.h refers to it */
 
 static	EMSG_RECORD __t2r_msgs__ [] = {					/* The T2R catalogue, as in T2R-MAIN */
 	#define	$DEF_MSG(f, s, c, t)	{ .sts = f##$__##c, .textl = 0, .text = #c ", " t },

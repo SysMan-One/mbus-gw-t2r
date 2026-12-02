@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO11"
-#define	__REV__		"01.04.11"
+#define	__IDENT__	"V.01-04ECO12"
+#define	__REV__		"01.04.12"
 
 /*
 **++
@@ -326,6 +326,13 @@
 **				(a PDU over 253 octets is refused, PDULONG; send() to the client does not block, NETWRTMO), T2R-TTY
 **				ECO08 (a short request is not taken by the time stamp hook), MBUS-CTL ECO11 (send() of 0); no change
 **				in this module.
+**
+**	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 (package version 1.4.12) - s_init_sig_handler(): sigaction() (SA_RESTART,
+**				the handled signals blocked while one is served), was signal(); <g_exit_flag>, <g_trace> are volatile
+**				sig_atomic_t (t2r_defs.h), were int. The revision of the package: T2R-MODBUS ECO01 (the MBAP dump of a
+**				header alone, the unused ASCII converters are removed), T2R-TTY ECO09 (ECHOSHORT, BCMISM), T2R-NET
+**				ECO02, T2R-CTL ECO06, MBUS-CTL ECO12 (the flags from t2r_defs.h). main(): a sleep() cut by the signal
+**				is not slept to its end before <g_exit_flag> is looked at.
 **--
 */
 
@@ -393,10 +400,13 @@ ASC	g_logfspec = {0, {0}},
 	;
 
 
-int	g_exit_flag = 0,						/* Global flag 'all must to be stop'	*/
-	g_restart_flag = 0,						/* RESTART GATEWAY: re-exec after the exit	*/
-	g_check = 0,							/* /CHECK: check the settings and exit	*/
+volatile sig_atomic_t	g_exit_flag = 0,					/* Global flag 'all must to be stop'	*/
 	g_trace = 0;							/* A flag to produce extensible logging	*/
+
+_Static_assert (sizeof(sig_atomic_t) == sizeof(int), "OPTS$K_OPT of /TRACE stores an int into g_trace");
+
+int	g_restart_flag = 0,						/* RESTART GATEWAY: re-exec after the exit	*/
+	g_check = 0;							/* /CHECK: check the settings and exit	*/
 
 time_t	g_start_time;							/* SHOW GATEWAY: the uptime		*/
 const ASC  g_t2r_ident = {$ASCINI(__IDENT__)},					/* SHOW GATEWAY: the revision		*/
@@ -430,7 +440,7 @@ static KWDENT	s_flow_tbl[] =						/* <flow> of a serial, case-insensitive; index
 static const OPTS g_optstbl [] =					/* General CLI options		*/
 {
 	{{$ASCINI("config")},	&g_confspec, ASC$K_SZ - 1,	OPTS$K_CONF},
-	{{$ASCINI("trace")},	&g_trace, 0,			OPTS$K_OPT},
+	{{$ASCINI("trace")},	(void *) &g_trace, 0,		OPTS$K_OPT},	/* Before the threads: no race */
 	{{$ASCINI("logfile")},	&g_logfspec, ASC$K_SZ - 1,	OPTS$K_STR},
 	{{$ASCINI("logsize")},	&g_logsize, 0,			OPTS$K_INT},
 
@@ -1639,15 +1649,29 @@ static	void	s_sig_handler (int a_signo)
 static void	s_init_sig_handler(void)
 {
 const int siglist [] = {SIGTERM, SIGINT, SIGUSR1, SIGQUIT, 0 };
+struct sigaction l_sa = {0};
 
 	/*
-	 * Establishing a signals handler
+	 * SIGPIPE is ignored: a write to a closed socket must be an EPIPE error, not the end of the process
 	 */
-	signal(SIGPIPE, SIG_IGN);	/* We don't want to crash the server due fucking unix shit */
+	l_sa.sa_handler = SIG_IGN;
+	sigemptyset(&l_sa.sa_mask);
+
+	if ( sigaction(SIGPIPE, &l_sa, NULL) )
+		$PUTMSG_FAO(T2R$__SIGERR, SIGPIPE, errno);
+
+	/*
+	 * The handled signals are blocked while one of them is served; SA_RESTART - as signal() of glibc did
+	 */
+	l_sa.sa_handler = s_sig_handler;
+	l_sa.sa_flags = SA_RESTART;
+
+	for ( int i = 0; siglist[i]; i++)
+		sigaddset(&l_sa.sa_mask, siglist[i]);
 
 	for ( int i = 0; siglist[i]; i++)
 		{
-		if ( (signal(siglist[i], s_sig_handler)) == SIG_ERR )
+		if ( sigaction(siglist[i], &l_sa, NULL) )
 			$PUTMSG_FAO(T2R$__SIGERR, siglist[i], errno);
 
 		$IFTRACE(g_trace, "Set handler for signal %d/%#x (%s)", siglist[i], siglist[i], strsignal(siglist[i]));
@@ -1806,10 +1830,8 @@ int l_rc = 0;
 		{
 		t2r$ctl_start (&g_ctlsock);					/* A failure is not fatal: no control only */
 
-		while ( !g_exit_flag)
-			{
-			for (int delay = 3;  (delay = sleep(delay)); );
-			}
+		while ( !g_exit_flag )						/* sleep() cut by a signal: the flag is checked at once */
+			sleep(3);
 
 		t2r$ctl_stop ();
 

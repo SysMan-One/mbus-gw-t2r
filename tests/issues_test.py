@@ -22,7 +22,10 @@
 #   adu	- V.01-04ECO11: the MBAP requests out of the rules - a request of 2..5 octets to the time stamp unit is not
 #		  answered with a time stamp (its <sa>/<qty> were the leftover of the previous request); a PDU of 254..256
 #		  octets is refused (PDULONG, the connection is closed), 253 goes to the line; a client which sends
-#		  requests and does not read the answers does not hold a session thread in send() and does not spin it
+#		  requests and does not read the answers does not hold a session thread in send() and does not spin it;
+#		  V.01-04ECO12: an answer to a read with another byte count fails at once (BCMISM, exception 4, no wait for
+#		  iotmo), an exception answer to qty 0 is not taken for one; a short echo of a write is ECHOSHORT; SIGUSR1
+#		  toggles the trace, SIGTERM ends it
 #   settings	- V.01-03: a file with several mistakes - all are told with their lines (yaLIBCFG schema, CFG-E-...)
 #		  and the file is refused (CFGREJECT); names regardless of case, comments
 #   replug	- the device behind a symlink disappears (the pty master is closed) and comes back (a new pty): the busy
@@ -48,6 +51,9 @@
 #				(the idea and the value list of an independent attempt, RRL's branch scanfao-4895; the texts are ours).
 #	01-DEC-2026	CLD	V.01-04ECO11: adu - a short request to the time stamp unit, a PDU over 253 octets, a client which
 #				does not read (the findings D2, D4, D3 of the review of V.01-04ECO07).
+#	01-DEC-2026	CLD	V.01-04ECO12: adu - bc-short/bc-long (BCMISM), bc-qty0, echo-short (ECHOSHORT), sigusr1/sigterm (a regression guard of the sigaction()
+#				handler, the mask and SA_RESTART are not tested); Slave
+#				takes <bcd> (a byte count delta per unit) and <echo_short> (units answering a write by 4 octets).
 #
 import argparse, os, pty, random, select, socket, struct, subprocess, sys, tempfile, termios, threading, time, tty
 
@@ -104,9 +110,10 @@ class Line:
 class Slave(threading.Thread):
     """A fake RTU device (unit 1): holding registers, FC 3, 6, 16; an optional answer delay; units in mute never answer."""
 
-    def __init__(self, line, regs=None, delay=None, mute=()):
+    def __init__(self, line, regs=None, delay=None, mute=(), bcd=None, echo_short=()):
         super().__init__(daemon=True)
         self.line, self.regs, self.delay, self.mute = line, dict(regs or {}), delay, set(mute)
+        self.bcd, self.echo_short = dict(bcd or {}), set(echo_short)	# Registers more (+)/fewer (-) than asked; a short echo
         self.answered, self.stop = 0, False
         self.muted = threading.Event()		# Set when a frame to a mute unit has arrived
         line.slave = self
@@ -137,11 +144,14 @@ class Slave(threading.Thread):
                 if self.delay:
                     time.sleep(self.delay())
                 unit, sa, qty = req[0], *struct.unpack('>HH', req[2:6])
-                if fc == 3:
-                    pdu = bytes([unit, 3, 2 * qty]) + b''.join(struct.pack('>H', self.regs.get(sa + i, 0)) for i in range(qty))
+                if fc == 3 and not qty:
+                    pdu = bytes([unit, 0x83, 3])		# ILLEGAL DATA VALUE: the exception is 5 octets as a normal answer to qty 0
+                elif fc == 3:
+                    n = qty + self.bcd.get(unit, 0)
+                    pdu = bytes([unit, 3, 2 * n]) + b''.join(struct.pack('>H', self.regs.get(sa + i, 0)) for i in range(n))
                 elif fc == 6:
                     self.regs[sa] = qty
-                    pdu = req[:6]
+                    pdu = req[:4] if unit in self.echo_short else req[:6]
                 elif fc == 16:
                     for i in range(qty):
                         self.regs[sa + i] = struct.unpack('>H', req[7 + 2 * i:9 + 2 * i])[0]
@@ -821,6 +831,58 @@ def t_adu():
                       f'stalled {stalled}, {len(th)} threads seen (3+ expected: /proc readable), BADPROTO/NETPOLLEV/PDUSHORT {bad}, '
                       f'{sent} octets of requests taken, {sl.answered} served, threads in send(): {len(in_send)} (0 expected), CPU {dc:.2f} s in 3 s, '
                       f'another client {other.hex() if other else other}')
+    except (OSError, ConnectionError, AssertionError) as x:
+        res = report('adu', False, f'aborted: {x!r}')
+    finally:
+        gw.stop(); line.close()
+
+    # An answer to a read with another byte count (unit 5: one register less, unit 6: one more), a short echo of a write
+    # (unit 4); SIGUSR1/SIGTERM of the sigaction() handler
+    line = Line()
+    sl = Slave(line, regs={i: 0x1100 + i for i in range(8)}, bcd={5: -1, 6: +1}, echo_short=(4,))
+    port += 1
+    gw = Gateway(line.name, port, lextra='connlm = 2; idletmo = 30;')
+    try:
+        # A count of 3 or 5 registers to a read of 4: the data of another request - an exception at once, never a success
+        for unit, kind in ((5, 'short'), (6, 'long')):
+            t = time.monotonic()
+            d = ask(bytes([unit, 3]) + struct.pack('>HH', 0, 4))
+            dt = time.monotonic() - t
+            res &= report(f'adu/bc-{kind}', d is not None and d == bytes([unit, 0x83, 4])
+                          and dt < 0.85 and gw.count('FRAMETMO') == 0 and gw.count('CRC16ERR') == 0,
+                          f'answer {d.hex() if d else d} ({unit:02x} 83 04 expected) in {dt:.2f} s (< 0.85: the flush of lategd 500, '
+                          f'no wait for iotmo 1000), '
+                          f'BCMISM {gw.count("BCMISM")}, FRAMETMO {gw.count("FRAMETMO")}, CRC16ERR {gw.count("CRC16ERR")}')
+        res &= report('adu/bc-told', gw.count('BCMISM') == 2, f'BCMISM {gw.count("BCMISM")} (2 expected)')
+        d = ask(bytes([1, 3]) + struct.pack('>HH', 0, 4))		# The line is clean after them
+        res &= report('adu/bc-after', d is not None and d[:3] == bytes([1, 3, 8]), f'answer {d.hex() if d else d} (01 03 08 ... expected)')
+
+        # qty 0: the normal answer would be 5 octets as the exception is - its code must not be taken for a byte count
+        t = time.monotonic()
+        d = ask(bytes([1, 3]) + struct.pack('>HH', 0, 0))
+        dt = time.monotonic() - t
+        res &= report('adu/bc-qty0', d == bytes([1, 0x83, 3]) and dt < 0.5 and gw.count('BCMISM') == 2 and gw.count('FRAMETMO') == 0,
+                      f'answer {d.hex() if d else d} (01 83 03 expected) in {dt:.2f} s, BCMISM {gw.count("BCMISM") - 2} (0 expected), '
+                      f'FRAMETMO {gw.count("FRAMETMO")}')
+
+        d = ask(bytes([4, 6]) + struct.pack('>HH', 1, 0x55))
+        res &= report('adu/echo-short', d == bytes([4, 0x86, 4]) and gw.count('ECHOSHORT') == 1
+                      and gw.count('ECHOMISM') == 0, f'answer {d.hex() if d else d} (an exception 04 86 .. expected), '
+                      f'ECHOSHORT {gw.count("ECHOSHORT")}, ECHOMISM {gw.count("ECHOMISM")}')
+
+        for _ in range(2):
+            gw.p.send_signal(__import__('signal').SIGUSR1)
+            time.sleep(0.3)
+        log = open(gw.log, errors='replace').read()
+        res &= report('adu/sigusr1', 'Set /TRACE=ON' in log and 'Set /TRACE=OFF' in log and gw.p.poll() is None,
+                      f'ON {"Set /TRACE=ON" in log}, OFF {"Set /TRACE=OFF" in log}, running {gw.p.poll() is None}')
+        t = time.monotonic()
+        gw.p.terminate()
+        try:
+            rc = gw.p.wait(5)
+        except subprocess.TimeoutExpired:
+            rc = None
+        res &= report('adu/sigterm', rc is not None and gw.count('EXITST') == 1, f'exit {rc} in {time.monotonic() - t:.1f} s, EXITST {gw.count("EXITST")}')
     except (OSError, ConnectionError, AssertionError) as x:
         res = report('adu', False, f'aborted: {x!r}')
     finally:

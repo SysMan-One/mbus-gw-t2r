@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-TTY"
-#define	__IDENT__	"V.01-04ECO08"
-#define	__REV__		"01.04.08"
+#define	__IDENT__	"V.01-04ECO09"
+#define	__REV__		"01.04.09"
 
 /*
 **++
@@ -191,6 +191,15 @@
 **				(PDULONG), was sent as a frame over 256 octets, above 256 octets with the CRC 0x0000 of
 **				s_modbus_crc_calculate() (T2R-NET V.01-04ECO01 does not let it through, this is the check of the
 **				routine itself).
+**
+**	01-DEC-2026	CLD	V.01-04ECO09 / REV: 01.04.09 - s_tty_rtu_rx(): the byte count of an answer to a read (functions 1-4,
+**				0x17) is compared with the one the request asks for at its 3rd octet (only of a normal answer of the same
+**				unit and function: a foreign frame or an exception goes the way it went, RESPMISM/CRC16ERR); on a mismatch
+**				the frame is collected by the count of the device and the request fails at once (exception 4, the line
+**				is flushed: it is often a late answer to an earlier request). It was a FRAMETMO after <iotmo> and the
+**				short answer passed as a success, or a CRC16ERR (a longer one, cut at the expected length). An echo of
+**				a write with fewer than 4 octets after the function code (or a request so short) is told by ECHOSHORT,
+**				was ECHOMISM with the octets past the frame. <g_exit_flag>, <g_trace> come from t2r_defs.h.
 **--
 */
 #ifndef	_GNU_SOURCE								/* POLLRDHUP; the musl build gives -D_GNU_SOURCE */
@@ -223,7 +232,6 @@
 #include	"t2r_modbus.h"
 
 
-extern int	g_exit_flag, g_trace;
 
 /* Signal a condition unless a_quiet is set; the condition value is the result either way */
 enum {OPEN$K_QUIET = 1, OPEN$K_NOQUIET = 0};
@@ -838,7 +846,8 @@ int	l_qty;
  *	4. Check the frame length, the CRC16, and that the slave and the function code match
  *	   the request; a normal answer to a write request (FC 05, 06, 0F, 10) must be the echo
  *	   of its address and value/quantity - a late answer to a previous request of the same
- *	   kind is caught so.
+ *	   kind is caught so; a normal answer to a read (FC 01-04, 17) must carry the byte count the
+ *	   request asks for (the frame is collected by the count of the device, then BCMISM).
  *
  *   INPUTS:
  *	a_serial:	A context of the serial line
@@ -852,7 +861,7 @@ int	l_qty;
  *	a_resp_pdu:	.data/.len - the response PDU, the CRC16 trailer is stripped off
  *
  *   RETURNS:
- *	STS$K_SUCCESS, or NOANSWER, TTYSYSERR, RXNODATA, BADFRAME, CRC16ERR, RESPMISM, ECHOMISM,
+ *	STS$K_SUCCESS, or NOANSWER, TTYSYSERR, RXNODATA, BADFRAME, CRC16ERR, RESPMISM, BCMISM, ECHOSHORT, ECHOMISM,
  *	DEVLOST (a hangup or EIO/ENODEV/ENXIO: the device is closed - see s_tty_lost())
  */
 static int	s_tty_rtu_rx (
@@ -861,7 +870,7 @@ static int	s_tty_rtu_rx (
 		T2R$_DESC	*a_resp_pdu
 		)
 {
-int	l_rc, l_tmo_msec, l_space, l_explen, l_normlen, l_errno;
+int	l_rc, l_tmo_msec, l_space, l_explen, l_normlen, l_errno, l_bcchk = 0, l_bclen, l_bcmism = -1, l_bcwant = 0;
 uint16_t	l_crc, l_crc_rcvd;
 struct pollfd	l_pfd = {.fd = a_serial->fd, .events = POLLIN};
 struct timespec	l_now_ts, l_silence_ts, l_deadline_ts;
@@ -872,6 +881,20 @@ uint8_t	*l_data;
 
 	s_rtu_resp_len (a_req_pdu, &l_normlen);					/* 0 - unknown, use t3.5 */
 	l_explen = l_normlen;
+
+	switch ( l_normlen ? ((const MODBUS_PDU_T *) a_req_pdu->data)->fncode : 0 )	/* The answer carries a byte count */
+		{
+		case	MODBUS$K_FN_READ_COILS:
+		case	MODBUS$K_FN_READ_DISCRETE_INPUTS:
+		case	MODBUS$K_FN_READ_HOLDING_REGISTERS:
+		case	MODBUS$K_FN_READ_INPUT_REGISTERS:
+		case	MODBUS$K_FN_READ_WRITE_MULTIPLE_REGISTERS:
+			l_bcchk = 1;
+			break;
+
+		default:
+			break;
+		}
 
 	/*
 	 * Wait for a first octet of the answer
@@ -961,6 +984,27 @@ uint8_t	*l_data;
 			l_explen = (((MODBUS_PDU_T *) a_resp_pdu->data)->fncode & MODBUS$M_FN_EXCEPTION)
 				? (int) sizeof(MODBUS_EXC_T) + 2 : l_normlen;
 
+		/*
+		 * The byte count of a normal answer to a read: if it is not the one the request asks for, the frame is
+		 * collected by the count of the device - no wait for the octets which never come (FRAMETMO), no cut of
+		 * a longer frame (CRC16ERR) - and the request fails with BCMISM below: it is often a late answer to an
+		 * earlier request, its data must never go to this client as a success (the failure flushes the line).
+		 */
+		if ( l_bcchk && (a_resp_pdu->len >= MODBUS$SZ_PDUHDR)		/* Only an answer of this unit and function: */
+			&& (((MODBUS_PDU_T *) a_resp_pdu->data)->slave == ((const MODBUS_PDU_T *) a_req_pdu->data)->slave)
+			&& (((MODBUS_PDU_T *) a_resp_pdu->data)->fncode == ((const MODBUS_PDU_T *) a_req_pdu->data)->fncode) )
+			{
+			l_bcchk = 0;
+			l_bclen = MODBUS$SZ_PDUHDR + ((uint8_t *) a_resp_pdu->data)[2] + 2;
+
+			if ( l_bclen != l_normlen )
+				{
+				l_bcmism = l_bclen - MODBUS$SZ_PDUHDR - 2;
+				l_bcwant = l_normlen - MODBUS$SZ_PDUHDR - 2;
+				l_normlen = l_explen = (l_bclen <= MODBUS$SZ_MAXPDU) ? l_bclen : 0;	/* Too long - t3.5 */
+				}
+			}
+
 		clock_gettime(CLOCK_MONOTONIC, &l_now_ts);			/* Restart the t3.5 silent interval */
 		__util$add_time (&l_now_ts, &a_serial->inter_pdu_ts, &l_silence_ts);
 		}
@@ -1005,6 +1049,9 @@ uint8_t	*l_data;
 		return	$PUTMSG_FAO(T2R$__RESPMISM, a_serial->fd, &a_serial->devname, l_req_pdu->slave, l_resp_pdu->slave,
 				l_req_pdu->fncode, l_resp_pdu->fncode);
 
+	if ( 0 <= l_bcmism )							/* A whole valid frame, but not for this request */
+		return	$PUTMSG_FAO(T2R$__BCMISM, a_serial->fd, &a_serial->devname, l_bcmism, l_bcwant);
+
 	/*
 	 * A write is answered by the echo of its address and value/quantity (4 octets after the
 	 * function code). The fields are assembled octet-by-octet: they are at odd offsets.
@@ -1017,8 +1064,11 @@ uint8_t	*l_data;
 			case	MODBUS$K_FN_WRITE_SINGLE_REGISTER:
 			case	MODBUS$K_FN_WRITE_MULTIPLE_COILS:
 			case	MODBUS$K_FN_WRITE_MULTIPLE_REGISTERS:
-				if ( (a_resp_pdu->len - 2 < (int) sizeof(MODBUS_REQ_T)) || (a_req_pdu->len < (int) sizeof(MODBUS_REQ_T))
-					|| memcmp(a_resp_pdu->data, a_req_pdu->data, sizeof(MODBUS_REQ_T)) )
+				if ( (a_resp_pdu->len - 2 < (int) sizeof(MODBUS_REQ_T)) || (a_req_pdu->len < (int) sizeof(MODBUS_REQ_T)) )
+					return	$PUTMSG_FAO(T2R$__ECHOSHORT, a_serial->fd, &a_serial->devname, a_resp_pdu->len - 2,
+							a_req_pdu->len, (int) sizeof(MODBUS_REQ_T));
+
+				if ( memcmp(a_resp_pdu->data, a_req_pdu->data, sizeof(MODBUS_REQ_T)) )
 					{
 					const uint8_t	*l_rq = (const uint8_t *) a_req_pdu->data;
 

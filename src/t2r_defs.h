@@ -81,6 +81,8 @@
 **
 **	25-NOV-2026	CLD	V.01-04ECO07 / REV: 01.04.07 - .raw_wait of T2R$_SERIAL.
 **
+**	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 - <g_exit_flag>, <g_trace> are volatile sig_atomic_t (they were int: the
+**				signal handler sets them, the threads read them) and are declared here, not in each module.
 **--
 */
 
@@ -92,6 +94,7 @@
 #include	<arpa/inet.h>
 #include	<termios.h>
 #include	<pthread.h>
+#include	<signal.h>
 
 #include	"utility_routines.h"					/* Starlet's Utility/General purpose routines */
 #include	"starlet.h"						/* FAO: fao_prm_t for the $PUTMSG_FAO parameters */
@@ -334,7 +337,11 @@ int	t2r$ctl_start (const ASC *a_path);
 int	t2r$ctl_stop (void);
 
 
-extern	int	g_trace;							/* Declared in T2R-MAIN, is used by the dump macros */
+/*
+ * Set by the signal handler of T2R-MAIN (SIGTERM/SIGINT/SIGQUIT, SIGUSR1), read by every thread: volatile sig_atomic_t, so that
+ * each test reads the memory. Defined in T2R-MAIN (g_trace - in MBUS-CTL too, for the dump macros below).
+ */
+extern	volatile sig_atomic_t	g_exit_flag, g_trace;
 
 /*
  *  Both dump macros do check <g_trace> BEFORE the call: the routines convert a whole PDU

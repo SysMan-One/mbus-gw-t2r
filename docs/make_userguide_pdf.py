@@ -104,6 +104,7 @@
 #	29-NOV-2026	CLD	V.01-04ECO08: the version on the cover and the package names 1.4.8; the code CTLSELCOL.
 #	30-NOV-2026	CLD	V.01-04ECO10: the version on the cover and the package names 1.4.10.
 #	01-DEC-2026	CLD	V.01-04ECO11: the version on the cover and the package names 1.4.11; PDULONG (253), NETWRTMO; the cover date December 2026.
+#	01-DEC-2026	CLD	V.01-04ECO12: ECHOSHORT, BCMISM in the message tables, BCMISM in the troubleshooting (EN, RU); REQSHORT unused.
 #--
 import sys
 
@@ -964,6 +965,11 @@ def s_pack_en ():
 				'request: usually a late answer to an earlier one (raise iotmo); with a fast device --- two '
 				'masters on one line; on every write to one device --- the device does not echo as the '
 				'specification wants: the write is done but reported as failed, tell us the model.'),
+			('%T2R-W-BCMISM, ...', 'The answer to a read (functions 1-4, 23) carries another count of registers or '
+				'coils than the request asks for: the request gets exception 4 (since V.01-04ECO12). Now and then --- '
+				'usually a late answer to an earlier one (raise iotmo, see LATEANS); on every read from one device --- '
+				'the device does not answer as the specification wants (older releases passed such a short answer '
+				'after a FRAMETMO): tell us the model.'),
 			('%T2R-W-EXCRPT, ... (SERVER_DEVICE_FAILURE)', 'The gateway told the client "the serial '
 				'side failed". The real reason is in the previous log line (NOANSWER, CRC16ERR ...).'),
 			('%T2R-W-CONNLIMIT, ...', 'The port already has connlm clients. If they are all real, raise '
@@ -1041,7 +1047,7 @@ def s_pack_en ():
 			('NOLSNRUP', 'E', 'Not a single TCP port could be opened; the gateway stops.'),
 			('NOROOM', 'E', 'An answer does not fit into the buffer — an internal error, please report it.'),
 			('MBAPLEN', 'E', 'The MBAP length field does not match the received data; the request is rejected.'),
-			('REQSHORT', 'E', 'A request is too short to be forwarded to the serial line.'),
+			('REQSHORT', 'E', 'Not issued since V.01-04ECO12 (its only issuer, an unused converter, is removed); the number is kept.'),
 			('SERNORS485', 'W', 'rs485 = 1 is set, but this build has no RS485 support; the option is ignored.'),
 			('DEVADDED', 'I', 'A serials record is accepted; the line parameters are shown.'),
 			('TSENABLED', 'I', 'The Time Stamp pseudo device is on for this port.'),
@@ -1080,6 +1086,8 @@ def s_pack_en ():
 			('CTSOFF', 'E', 'flow = "RTS/CTS" and the device has held CTS off for iotmo: the request is not sent, it gets exception 4.'),
 			('TXNOPURGE', 'W', 'The unsent data cannot be discarded (no flow control, the gateway is not root, another program has the port open, or the driver cannot do it): it may still go to the line.'),
 			('ECHOMISM', 'W', 'The answer to a write request is not its echo (another address or value); the request gets exception 4.'),
+			('ECHOSHORT', 'W', 'The answer to a write request is too short to be its echo (fewer than 4 octets after the function code: address and value); the request gets exception 4; a FRAMETMO comes before it (the gateway has waited iotmo for the rest of the echo). Since V.01-04ECO12 (was ECHOMISM with random numbers).'),
+			('BCMISM', 'W', 'The device has answered a read with another byte count than the request asks for (more or fewer registers or coils); usually a late answer to an earlier request (see LATEANS, raise iotmo); the request gets exception 4 at once, the line is flushed. Since V.01-04ECO12 (was FRAMETMO after iotmo and a short answer passed as a success, or CRC16ERR).'),
 			('LATEANS', 'W', 'After a failed request something came from the line within lategd --- a late answer; it is dropped.'),
 			('LATEPRETX', 'W', 'Something came from the line just before a request was sent --- a late answer to an earlier request; it is dropped.'),
 			('DEVLOST', 'E', 'The serial port has gone (an USB adapter unplugged); it is closed and opened again every second, the requests get exception 10 meanwhile.'),
@@ -1609,6 +1617,11 @@ def s_pack_ru ():
 				'опоздавший ответ на предыдущий (увеличьте iotmo); если устройство быстрое — два мастера на '
 				'линии; если на каждой записи в одно устройство — оно отвечает не эхом, как требует '
 				'спецификация: запись выполнена, но считается неудачной, сообщите нам модель.'),
+			('%T2R-W-BCMISM, ...', 'Ответ на чтение (функции 1-4, 23) несёт другое число регистров или битов, '
+				'чем просит запрос: запрос получает исключение 4 (с V.01-04ECO12). Изредка — обычно опоздавший '
+				'ответ на предыдущий (увеличьте iotmo, см. LATEANS); на каждом чтении из одного устройства — оно '
+				'отвечает не так, как требует спецификация (прежние версии пропускали такой короткий ответ после '
+				'FRAMETMO): сообщите нам модель.'),
 			('%T2R-W-EXCRPT, ... (SERVER_DEVICE_FAILURE)', 'Шлюз сообщил клиенту «на '
 				'последовательной стороне сбой». Настоящая причина — в предыдущей строке журнала '
 				'(NOANSWER, CRC16ERR ...).'),
@@ -1682,7 +1695,7 @@ def s_pack_ru ():
 			('NOLSNRUP', 'E', 'Не открылся ни один TCP-порт; шлюз останавливается.'),
 			('NOROOM', 'E', 'Ответ не помещается в буфер — внутренняя ошибка, сообщите о ней.'),
 			('MBAPLEN', 'E', 'Поле длины MBAP не совпадает с принятыми данными; запрос отклоняется.'),
-			('REQSHORT', 'E', 'Запрос слишком короткий, чтобы передать его в линию.'),
+			('REQSHORT', 'E', 'Не выдаётся с V.01-04ECO12 (его единственный источник, неиспользуемый конвертер, удалён); номер сохранён.'),
 			('SERNORS485', 'W', 'Задано rs485 = 1, но эта сборка без поддержки RS485; опция игнорируется.'),
 			('DEVADDED', 'I', 'Запись serials принята; показаны параметры линии.'),
 			('TSENABLED', 'I', 'Псевдоустройство меток времени включено для этого порта.'),
@@ -1721,6 +1734,8 @@ def s_pack_ru ():
 			('CTSOFF', 'E', 'flow = "RTS/CTS", и устройство держало CTS снятым всё время iotmo: запрос не отправлен, он получает исключение 4.'),
 			('TXNOPURGE', 'W', 'Неотправленные данные нельзя выбросить (нет управления потоком, шлюз не root, порт открыт другой программой или драйвер этого не умеет): они могут уйти в линию.'),
 			('ECHOMISM', 'W', 'Ответ на запрос записи — не его эхо (другой адрес или значение); запрос получает исключение 4.'),
+			('ECHOSHORT', 'W', 'Ответ на запрос записи слишком короткий для эха (меньше 4 октетов после кода функции: адрес и значение); запрос получает исключение 4; перед ним будет FRAMETMO (шлюз ждал остаток эха iotmo). С V.01-04ECO12 (было ECHOMISM со случайными числами).'),
+			('BCMISM', 'W', 'Устройство ответило на чтение с другим счётчиком байт, чем просит запрос (больше или меньше регистров или битов); обычно это опоздавший ответ на предыдущий запрос (см. LATEANS, увеличьте iotmo); запрос сразу получает исключение 4, линия очищается. С V.01-04ECO12 (было FRAMETMO через iotmo и короткий ответ проходил как успешный, или CRC16ERR).'),
 			('LATEANS', 'W', 'После неудачного запроса за lategd из линии что-то пришло — опоздавший ответ; он выброшен.'),
 			('LATEPRETX', 'W', 'Перед отправкой запроса из линии что-то пришло — опоздавший ответ на прежний запрос; он выброшен.'),
 			('DEVLOST', 'E', 'Последовательный порт пропал (выдернут USB-адаптер); он закрыт и открывается снова раз в секунду, запросы пока получают исключение 10.'),

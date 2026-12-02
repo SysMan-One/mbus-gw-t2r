@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-NET"
-#define	__IDENT__	"V.01-04ECO01"
-#define	__REV__		"01.04.01"
+#define	__IDENT__	"V.01-04ECO02"
+#define	__REV__		"01.04.02"
 
 /*
 **++
@@ -118,6 +118,9 @@
 **				answers held its session thread in send() for ever (a zero window is never timed out by TCP).
 **				While an answer is sent the session polls for POLLOUT only, so the requests piled up behind it
 **				neither spin the loop nor renew <lastio_ts>: after T2R$K_NET_TMO_SEC without progress - NETWRTMO.
+**
+**	01-DEC-2026	CLD	V.01-04ECO02 / REV: 01.04.02 - <g_exit_flag>, <g_trace> come from t2r_defs.h (volatile sig_atomic_t),
+**				were extern int here; no change of behaviour.
 **--
 */
 
@@ -139,7 +142,6 @@
 #include	"t2r_modbus.h"
 
 
-extern int	g_exit_flag, g_trace;
 
 
 extern T2R$_LISTENER	g_listeners[];

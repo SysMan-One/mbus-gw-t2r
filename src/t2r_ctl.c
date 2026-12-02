@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-CTL"
-#define	__IDENT__	"V.01-04ECO05"
-#define	__REV__		"01.04.05"
+#define	__IDENT__	"V.01-04ECO06"
+#define	__REV__		"01.04.06"
 
 /*
 **++
@@ -69,6 +69,9 @@
 **
 **	29-NOV-2026	CLD	V.01-04ECO05 / REV: 01.04.05 - s_ctl_putaz(): strlen() and a cut, was strnlen() with a bound
 **				of 512 - GCC (-O1 -fsanitize=address) warned -Wstringop-overread for a 7-octet literal.
+**
+**	01-DEC-2026	CLD	V.01-04ECO06 / REV: 01.04.06 - <g_exit_flag>, <g_trace> come from t2r_defs.h (volatile sig_atomic_t),
+**				were extern int here; no change of behaviour.
 **--
 */
 
@@ -100,7 +103,7 @@
 #include	"t2r_ctlproto.h"
 
 
-extern int	g_exit_flag, g_restart_flag, g_trace;
+extern int	g_restart_flag;					/* <g_exit_flag>, <g_trace> - t2r_defs.h */
 extern time_t	g_start_time;
 extern const ASC g_t2r_ident, g_t2r_rev;
 extern ASC	g_settings;

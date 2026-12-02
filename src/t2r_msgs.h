@@ -99,6 +99,9 @@
 **
 **	01-DEC-2026	CLD	V.01-04ECO11 / REV: 01.04.11 - NETWRTMO is appended: a TCP client has not taken its answer
 **				(it does not read) in T2R$K_NET_TMO_SEC, the connection is closed.
+**
+**	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 - ECHOSHORT (the echo of a write is too short to be compared), BCMISM
+**				(the byte count of an answer to a read is not the one the request asks for) are appended.
 **--
 */
 
@@ -249,6 +252,8 @@ $DEF_MSG(T2R, ERROR,	CTSOFF,			"[#!SL:<!AC>] CTS has been off for !UL msec --- t
 $DEF_MSG(T2R, WARN,	TXNOPURGE,		"[#!SL:<!AC>] !AZ, errno: !SL --- the unsent output cannot be discarded, it may still go to the line") \
 $DEF_MSG(T2R, ERROR,	CTLSELCOL,		"Bad connection <!AZ> at column !UL --- give an id, a.b.c.d, a.b.c.d:port or /ALL (see SHOW CONNECTIONS)") \
 $DEF_MSG(T2R, ERROR,	NETWRTMO,		"[#!SL] The answer is not taken (!SL octets left) in !UL seconds --- the client does not read") \
+$DEF_MSG(T2R, WARN,	ECHOSHORT,		"[#!SL:<!AC>] Echo of the write request is !SL octets (the request !SL), !SL expected --- mismatch") \
+$DEF_MSG(T2R, WARN,	BCMISM,			"[#!SL:<!AC>] The answer counts !UL octets of data, the request asks for !UL --- not for this request (a late answer?)") \
 
 
 
