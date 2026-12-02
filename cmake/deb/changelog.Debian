@@ -1,3 +1,15 @@
+mbusgw-t2r (1.4.12-1) unstable; urgency=medium
+
+  * V.01-04ECO12: an answer to a read with another count of registers or
+    coils than the request asks for fails at once with BCMISM (exception 4,
+    the line is flushed); before, a short one passed as a success after a
+    FRAMETMO. A too short echo of a write is told by ECHOSHORT. The signal
+    handlers are set by sigaction(); the gateway sees SIGTERM at once (it
+    slept up to 3 seconds more). The MBAP trace dump does not read past a
+    header.
+
+ -- StarLet Squad <zator@yandex.ru>  Wed, 02 Dec 2026 12:00:00 +0000
+
 mbusgw-t2r (1.4.11-1) unstable; urgency=medium
 
   * V.01-04ECO11: a MODBUS TCP request with a PDU over 253 octets is refused
