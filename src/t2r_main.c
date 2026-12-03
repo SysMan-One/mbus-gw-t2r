@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO13"
-#define	__REV__		"01.04.13"
+#define	__IDENT__	"V.01-04ECO14"
+#define	__REV__		"01.04.14"
 
 /*
 **++
@@ -337,6 +337,10 @@
 **	02-DEC-2026	CLD	V.01-04ECO13 / REV: 01.04.13 (package version 1.4.13) - the revision of the package: T2R-TTY ECO10 (a
 **				serial port which cannot be used at the start - no access rights, not a terminal, a wrong path - stops its
 **				TCP port, TGTOPNERR; any other failure is retried as before, DEVABSENT); no change in this module.
+**
+**	03-DEC-2026	RRL	V.01-04ECO14 / REV: 01.04.14 (package version 1.4.14) - the revision of the package: T2R-TTY ECO11 (a
+**				device which comes back without the access rights is told once, DEVOPNERR; the errno of a failed reopen
+**				after the purge of the output); no change in this module.
 **--
 */
 

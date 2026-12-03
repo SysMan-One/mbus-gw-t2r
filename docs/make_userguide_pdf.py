@@ -108,6 +108,7 @@
 #	02-DEC-2026	CLD	V.01-04ECO12: the version on the cover and the package names 1.4.12.
 #	02-DEC-2026	CLD	V.01-04ECO13: DEVABSENT, TGTOPNERR, DEVOPNERR errno 13 - an unusable serial port stops its TCP port.
 #	03-DEC-2026	CLD	V.01-04ECO13: the version on the cover and the package names 1.4.13.
+#	03-DEC-2026	RRL	V.01-04ECO14: DEVOPNERR errno 13 - an adapter back at run time without the rights is told once.
 #--
 import sys
 
@@ -940,7 +941,9 @@ def s_pack_en ():
 			('%T2R-E-DEVOPNERR, ... errno: 13', 'Permission denied. Run with sudo, or add yourself '
 				'to the dialout group. Since V.01-04ECO13 this TCP port is not opened (TGTOPNERR); if no TCP port '
 				'is opened at all, the gateway exits (NOLSNRUP) --- under systemd or procd it is started again '
-				'every 5 seconds and comes up once the rights are fixed.'),
+				'every 5 seconds and comes up once the rights are fixed. An adapter which comes back at run time without '
+				'the rights is told once (since V.01-04ECO14), its TCP port stays and the adapter is tried every '
+				'second: fix the rights (a udev rule), DEVREADY follows.'),
 			('%T2R-E-DEVOPNERR, ... errno: 16', 'The port is busy. Find the holder: '
 				'sudo fuser /dev/ttyUSB0, and stop it.'),
 			('%T2R-E-NOANSWER, ...', 'The request went out, nothing came back: 1) a wrong slave '
@@ -1594,7 +1597,9 @@ def s_pack_ru ():
 			('%T2R-E-DEVOPNERR, ... errno: 13', 'Нет прав доступа. Запустите под sudo или '
 				'добавьте себя в группу dialout. С V.01-04ECO13 этот TCP-порт не открывается (TGTOPNERR); если не '
 				'открылся ни один TCP-порт, шлюз завершается (NOLSNRUP) — под systemd или procd он запускается '
-				'снова каждые 5 секунд и заработает, когда права исправят.'),
+				'снова каждые 5 секунд и заработает, когда права исправят. Адаптер, вернувшийся во время работы без '
+				'прав, сообщается один раз (с V.01-04ECO14), его TCP-порт остаётся, адаптер пробуется раз в секунду: '
+				'исправьте права (правило udev), следом придёт DEVREADY.'),
 			('%T2R-E-DEVOPNERR, ... errno: 16', 'Порт занят. Найдите держателя: '
 				'sudo fuser /dev/ttyUSB0, и остановите его.'),
 			('%T2R-E-NOANSWER, ...', 'Запрос ушёл, ответа нет: 1) неверный адрес ведомого в '

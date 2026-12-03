@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-TTY"
-#define	__IDENT__	"V.01-04ECO10"
-#define	__REV__		"01.04.10"
+#define	__IDENT__	"V.01-04ECO11"
+#define	__REV__		"01.04.11"
 
 /*
 **++
@@ -207,6 +207,13 @@
 **				Any other failure is absent as before (DEVABSENT, retried): no node, gone, busy, an adapter still
 **				enumerating. It was DEVABSENT for any failure, a mistake in the settings went unnoticed. s_tty_open()
 **				keeps the errno in .openerr.
+**
+**	03-DEC-2026	RRL	V.01-04ECO11 / REV: 01.04.11 - s_tty_reopen(): a device which comes back but cannot be used (no access
+**				rights, not a terminal ... - s_tty_unusable_errno()) is told once by DEVOPNERR with its errno (the start
+**				tells a failed termios call as DEVSYSERR); it is still retried quietly, DEVREADY follows once it is
+**				fixed.  A raw /dev/ttyUSBn may give one DEVOPNERR errno 13 on a replug, while udev sets its mode. It was retried silently for ever.
+**				s_tty_tx_purge(): the errno of a failed reopen comes from .openerr - the errno after s_tty_open() could
+**				be one of a close() or of the message output.
 **--
 */
 #ifndef	_GNU_SOURCE								/* POLLRDHUP; the musl build gives -D_GNU_SOURCE */
@@ -1683,7 +1690,7 @@ struct termios	l_saved = a_serial->savedtios, l_tios = a_serial->tios;
 	a_serial->fd = -1;
 
 	if ( !(1 & s_tty_open (a_serial, OPEN$K_QUIET)) )
-		return	s_tty_lost (a_serial, "open() after the purge", errno);
+		return	s_tty_lost (a_serial, "open() after the purge", a_serial->openerr);
 
 	/* s_tty_open() has saved our own attributes: those of before the gateway are put back */
 	a_serial->savedtios = l_saved;
@@ -2153,24 +2160,28 @@ char	l_buf[MODBUS$SZ_MAXPDU];
 
 /*
  *   DESCRIPTION: Reopen an absent or lost device by its name, not more often than once in
- *	T2R$K_REOPEN_MSEC. The attempts are quiet; a success is signalled by DEVREADY. Must be
- *	called under the device lock.
+ *	T2R$K_REOPEN_MSEC. The attempts are quiet; a success is signalled by DEVREADY. A device which
+ *	is there but cannot be used (s_tty_unusable_errno(): an adapter back without the access rights,
+ *	a node which is not a terminal ...) is told by DEVOPNERR once - when its errno differs from the
+ *	one of the previous attempt - and retried as an absent one: the rights may be fixed later. Must
+ *	be called under the device lock.
  *
  *   INPUTS:
  *	a_serial:	A context of the serial line: .nodev, .reopen_ts, .devname
  *
  *   OUTPUTS:
- *	a_serial:	.nodev = 0 and .fd/.tios - on success; .reopen_ts - the next attempt
+ *	a_serial:	.nodev = 0 and .fd/.tios - on success; .reopen_ts - the next attempt; .openerr - see s_tty_open()
  *
  *   RETURNS:
  *	STS$K_SUCCESS	- the device is there (was not lost, or has just been reopened)
- *	T2R$__DEVABSENT	- not yet (not signalled)
+ *	T2R$__DEVABSENT	- not yet (not signalled; an unusable device - DEVOPNERR once, see above)
  */
 static int	s_tty_reopen (
 		T2R$_SERIAL	*a_serial
 		)
 {
 struct timespec l_now_ts;
+int	l_preverr = a_serial->openerr;						/* 0 - the device was open before it was lost */
 
 	if ( !a_serial->nodev )
 		return	STS$K_SUCCESS;
@@ -2183,7 +2194,13 @@ struct timespec l_now_ts;
 	__util$add_time (&l_now_ts, &s_reopen_ts, &a_serial->reopen_ts);
 
 	if ( !(1 & s_tty_open (a_serial, OPEN$K_QUIET /* Disable diagnostic messages */ )) )
+		{
+		/* Not there - quiet; there but unusable - told once, it does not go by itself */
+		if ( s_tty_unusable_errno (a_serial->openerr) && (a_serial->openerr != l_preverr) )
+			$PUTMSG_FAO(T2R$__DEVOPNERR, &a_serial->devname, a_serial->openerr);
+
 		return	T2R$__DEVABSENT;
+		}
 
 	a_serial->nodev = 0;
 

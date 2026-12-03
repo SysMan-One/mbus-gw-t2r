@@ -14,7 +14,9 @@
 #		  still ends an idle session after an answer
 #   flow	- V.01-01ECO04: <flow> NONE, RTS/CTS, XON/XOFF (RAW) - the termios of the gateway's tty (a pty has no CTS
 #		  line: the handshake itself is not tested); a RAW client closed (a FIN) while an XOFF stops the pty
-#		  frees it (RAWSTALL; a real UART takes a page into its driver first) and the next session goes out; DSR/DTR, an unknown value, a number, RTS/CTS + rs485 and XON/XOFF under MODBUS are refused
+#		  frees it (RAWSTALL; a real UART takes a page into its driver first) and the next session goes out;
+#		  DSR/DTR, an unknown value, a number give CFG-W-BADKWD/VTYPE and NONE (the default) is taken (V.01-04);
+#		  RTS/CTS + rs485 and XON/XOFF under MODBUS are refused
 #   scan	- V.01-04ECO09: <bind> and <chars> by $SCAN_FAO (StarLet 1.9.1), the real gateway's /CHECK on one settings file per
 #		  value: the forms the old sscanf()/atoi() code took are taken with the same meaning (except the port with
 #		  leading zeros, misread before), the bad ones are refused with the column; a sign and a tail after the
@@ -28,7 +30,9 @@
 #		  toggles the trace, SIGTERM ends it
 #   devopen	- V.01-04ECO13: at the start only an absent device is retried (DEVABSENT, the TCP port works); a serial port
 #		  without access rights (EACCES) or a file which is not a terminal (ENOTTY) stops its TCP port (TGTOPNERR), the
-#		  other TCP port works; none started - NOLSNRUP and the exit; a busy port (TIOCEXCL) is retried and taken once free
+#		  other TCP port works; none started - NOLSNRUP and the exit; a busy port (TIOCEXCL) is retried and taken once free;
+#		  V.01-04ECO14: a device which comes back at run time without the access rights is told once (DEVOPNERR, errno 13)
+#		  and taken once they are fixed
 #   settings	- V.01-03: a file with several mistakes - all are told with their lines (yaLIBCFG schema, CFG-E-...)
 #		  and the file is refused (CFGREJECT); names regardless of case, comments
 #   replug	- the device behind a symlink disappears (the pty master is closed) and comes back (a new pty): the busy
@@ -58,6 +62,8 @@
 #				handler, the mask and SA_RESTART are not tested); Slave
 #				takes <bcd> (a byte count delta per unit) and <echo_short> (units answering a write by 4 octets).
 #	02-DEC-2026	CLD	V.01-04ECO13: devopen - an absent / unusable serial port at the start (the finding D8 of the review).
+#	03-DEC-2026	RRL	V.01-04ECO14: devopen/reacces - a device back without the access rights (TheWorks 49-62); the header of
+#				flow: a bad value is a warning and the default is taken since V.01-04, not refused (TheWorks 49-73).
 #
 import argparse, os, pty, random, select, socket, struct, subprocess, sys, tempfile, termios, threading, time, tty
 
@@ -949,9 +955,10 @@ def t_devopen():
 
     notty = os.path.join(TMP, 'not-a-tty')
     open(notty, 'w').close()
-    good, noacc, busy = Line(), Line(), Line()
+    good, noacc, busy, back = Line(), Line(), Line(), Line()
     Slave(good, regs={0: 0x4242})
     Slave(busy, regs={0: 0x4343})
+    Slave(back, regs={0: 0x4444})
     os.chmod(noacc.name, 0)
     cases = [('enotty', notty, 'errno: 25')]
     if os.geteuid():							# root opens a mode 000 node and a TIOCEXCL port anyway
@@ -997,10 +1004,29 @@ def t_devopen():
                           f'at the start: errno 16 {"errno: 16" in t0}, DEVABSENT {"DEVABSENT" in t0}, TGTOPNERR {"TGTOPNERR" in t0} (no); '
                           f'after the release: answer {d}')
             finish(p)
+
+        if os.geteuid():						# V.01-04ECO14: back without the access rights - told once, taken once fixed
+            link = os.path.join(TMP, 'devopen-back')
+            os.chmod(back.name, 0)
+            p, log = start('reacces', [link])			# Absent at the start: DEVABSENT
+            os.symlink(back.name, link)
+            time.sleep(3.5)					# Some reopen attempts (one per second) on EACCES
+            t1 = open(log, errors='replace').read()
+            e13 = sum(1 for ln in t1.splitlines() if 'DEVOPNERR' in ln and 'errno: 13' in ln)
+            os.chmod(back.name, 0o600)
+            end = time.monotonic() + 5
+            while time.monotonic() < end and 'DEVREADY' not in open(log, errors='replace').read():
+                time.sleep(0.1)
+            d = read_one(0)
+            res &= report('devopen/reacces', p.poll() is None and 'DEVABSENT' in t1 and e13 == 1 and 'TGTOPNERR' not in t1
+                          and d is not None and d[0] and d[1][3:5] == b'\x44\x44',
+                          f'DEVABSENT {"DEVABSENT" in t1}, DEVOPNERR errno 13 told {e13} time(s) (1), TGTOPNERR {"TGTOPNERR" in t1} (no); '
+                          f'after the chmod: answer {d}')
+            finish(p)
     finally:
         for p in procs:
             finish(p)
-        good.close(); noacc.close(); busy.close()
+        good.close(); noacc.close(); busy.close(); back.close()
     return res
 
 
