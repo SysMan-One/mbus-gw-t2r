@@ -1,3 +1,14 @@
+mbusgw-t2r (1.4.13-1) unstable; urgency=medium
+
+  * V.01-04ECO13: a serial port which cannot be used at the start (no access
+    rights, not a terminal, a path which is not a device file) stops its TCP
+    port with TGTOPNERR; if no TCP port is left, the gateway exits
+    (NOLSNRUP) and systemd starts it again. A port which is absent or busy
+    is retried every second as before (DEVABSENT); before, any failure was
+    taken for an absent port and a mistake in the settings went unnoticed.
+
+ -- StarLet Squad <zator@yandex.ru>  Thu, 03 Dec 2026 12:00:00 +0000
+
 mbusgw-t2r (1.4.12-1) unstable; urgency=medium
 
   * V.01-04ECO12: an answer to a read with another count of registers or
