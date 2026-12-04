@@ -31,7 +31,8 @@
 #	29-NOV-2026	CLD	V.01-04ECO08: a selector refused by $SCAN_FAO is CTLSELCOL with the column (was CTLBADSEL);
 #				a port with a sign is refused.
 #	29-NOV-2026	CLD	V.01-04ECO09: cont - /CONTINUOUS=4294967297 is cut to INT_MAX, not wrapped to 1 (TheWorks 48-116).
-#	04-DEC-2026	CLD	V.01-04ECO15: telnet, brk (TheWorks 49-96, 49-97).
+#	04-DEC-2026	CLD	V.01-05: telnet, brk (TheWorks 49-96, 49-97); a name which is not a whole part of the device
+#				(was its tail, empty for /dev/pts/0 on CI).
 #
 import argparse, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, tty
 
@@ -567,7 +568,7 @@ def t_brk():
                           ('duration too short', [tlv('line', LONGWORD, 0), tlv('brkmsec', LONGWORD, 50)], 'out of 100..5000'),
                           ('duration too long', [tlv('line', LONGWORD, 0), tlv('brkmsec', LONGWORD, 5001)], 'out of 100..5000'),
                           ('no line', [], 'which line'),
-                          ('a part of a name', [tlv('device', BBLOCK, os.path.basename(rl.name)[1:])], 'no serial line'),
+                          ('not a whole part', [tlv('device', BBLOCK, 'x' + os.path.basename(rl.name))], 'no serial line'),
                           ('a path tail', [tlv('device', BBLOCK, 'pts/' + os.path.basename(rl.name))], 'no serial line'),
                           ('bad line type', [tlv('line', BBLOCK, 'x')], 'bad LINE')):
         csr, _, top = brk(*tl)
