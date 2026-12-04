@@ -1,3 +1,18 @@
+mbusgw-t2r (1.5.0-1) unstable; urgency=medium
+
+  * V.01-05: the BREAK of a serial line, for the consoles of routers, VAX
+    and other equipment. A listener with mode = "TELNET" is a RAW listener
+    inside the Telnet protocol: telnet to it gives the console, and
+    "send brk" of telnet sends a BREAK to the line after the data typed
+    before it (BRKSENT). "mbus-ctl SEND BREAK <device | line>
+    [/DURATION=<msec>]" sends a BREAK to any line, also one held by a RAW
+    session. New messages BRKSENT, BRKNODRAIN, BRKTMO, CTLBRKSENT,
+    CTLBRKLINE.
+  * V.01-04ECO14: an adapter which comes back without the access rights is
+    told once by DEVOPNERR and retried quietly.
+
+ -- StarLet Squad <zator@yandex.ru>  Fri, 04 Dec 2026 12:00:00 +0000
+
 mbusgw-t2r (1.4.13-1) unstable; urgency=medium
 
   * V.01-04ECO13: a serial port which cannot be used at the start (no access

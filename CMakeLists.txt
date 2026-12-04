@@ -147,6 +147,8 @@
 #	02-DEC-2026	CLD	V.01-04ECO12: the package version 1.4.12 (t2r_main.c, no change here).
 #
 #	03-DEC-2026	CLD	V.01-04ECO13: the package version 1.4.13 (t2r_main.c, no change here).
+#
+#	04-DEC-2026	CLD	V.01-05: the package version 1.5.0 (t2r_main.c, no change here).
 #--
 
 cmake_minimum_required (VERSION 3.10)

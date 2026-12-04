@@ -86,6 +86,10 @@
 **
 **	02-DEC-2026	CLD	V.01-04ECO13 / REV: 01.04.13 - .openerr of T2R$_SERIAL (t2r$tty_open() tells an absent device from
 **				one which cannot be used).
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - The TELNET listener mode (T2R$K_MODE_TELNET, $T2R_RELAY()) and
+**				the BREAK of a line: T2R$K_BRK_*, .brklock, .brkcond, .brk_msec, .brk_busy, .brk_gen, .brk_sts,
+**				.relay of T2R$_SERIAL; t2r$tty_raw_relay() takes <a_telnet>, t2r$tty_send_break().
 **--
 */
 
@@ -166,8 +170,11 @@ enum {
  */
 enum	{
 	T2R$K_MODE_MODBUS = 0,						/* MODBUS TCP (MBAP) <-> MODBUS RTU, the default */
-	T2R$K_MODE_RAW							/* A transparent octet stream TCP <-> serial line */
+	T2R$K_MODE_RAW,							/* A transparent octet stream TCP <-> serial line */
+	T2R$K_MODE_TELNET						/* RAW with the Telnet framing (RFC 854): IAC BRK is a BREAK */
 };
+
+#define	$T2R_RELAY(mode)	((mode) != T2R$K_MODE_MODBUS)		/* RAW or TELNET: a single client relay of octets */
 
 /*
  * The flow control of a serial line, <flow> of a serials record. The values index s_flow_tbl[] of T2R-MAIN.
@@ -188,6 +195,18 @@ enum	{
 #define		T2R$K_RAW_KAIDLE	30				/* TCP keepalive: idle seconds before probing	*/
 #define		T2R$K_RAW_KAINTVL	10				/* TCP keepalive: seconds between probes	*/
 #define		T2R$K_RAW_KACNT		3				/* TCP keepalive: unanswered probes = dead peer	*/
+
+/*
+ * The BREAK of a serial line: by IAC BRK of a TELNET client or by SEND BREAK of the control channel.
+ * The kernel takes the duration in 100 msec units (TCSBRKP): a value is rounded up to them.
+ */
+#define		T2R$K_BRK_MSEC_DEF	300				/* The duration of a BREAK, msec		*/
+#define		T2R$K_BRK_MSEC_MIN	100
+#define		T2R$K_BRK_MSEC_MAX	5000
+#define		T2R$K_BRK_DRAIN_MSEC	2000				/* The output must leave the line before it, at most */
+#define		T2R$K_BRK_LOCK_MSEC	3000				/* SEND BREAK on a line busy with a MODBUS exchange */
+#define		T2R$K_BRK_WAIT_MSEC	(T2R$K_RAW_POLL_MSEC + 2000)	/* SEND BREAK: a relay session must take it in this */
+#define		T2R$K_BRK_HARD_MSEC	(T2R$K_BRK_DRAIN_MSEC + T2R$K_BRK_MSEC_MAX + 1000)	/* ... and send it in this more */
 
 /*
  * Limits for validation of the has been configured parameters of a serial line and a listener
@@ -263,6 +282,18 @@ typedef struct	t2r$_serial {
 			raw_wait;					/* - of the end of the last wait for CTS at a start */
 	struct timespec	reopen_ts;					/* CLOCK_MONOTONIC of the next reopen attempt */
 
+	/*
+	 * SEND BREAK of the control channel, see t2r$tty_send_break(): a relay session holds .lock for
+	 * hours, so the request is handed to its thread under .brklock and its result is waited for.
+	 */
+	pthread_mutex_t	brklock;					/* Guards the fields below			*/
+	pthread_cond_t	brkcond;					/* .brk_gen has changed or .relay has gone	*/
+		int	relay,						/* A RAW/TELNET session runs on the line	*/
+			brk_msec,					/* A request for the session, msec; 0 - none	*/
+			brk_busy,					/* The session has taken it and is sending it	*/
+			brk_sts;					/* The status of the last one sent by the session */
+		uint32_t brk_gen;					/* +1 for every request done by the session	*/
+
 		uint8_t	ts_unit_nr,
 			ts_fncode;
 
@@ -281,8 +312,8 @@ typedef struct	t2r$_listener {
 			connlm,						/* Connection limit on this listener */
 			idletmo,					/* Idle session timeout, seconds */
 			sessions,					/* Active sessions, __atomic_*() only */
-			mode,						/* T2R$K_MODE_MODBUS or T2R$K_MODE_RAW */
-			takeover;					/* RAW: a new client kicks the current one */
+			mode,						/* T2R$K_MODE_MODBUS, _RAW or _TELNET */
+			takeover;					/* RAW/TELNET: a new client kicks the current one */
 	uint32_t	accepted,					/* Connections accepted / rejected since the start, */
 			rejected;					/* written by the dispatcher thread only	*/
 	struct sockaddr_in sk;						/* Socket address structure: TCP, 0.0.0.0:502 */
@@ -369,7 +400,8 @@ int	t2r$tty_close(T2R$_SERIAL *);
 int	t2r$tty_exec_req(T2R$_SERIAL *, int a_sd, void *a_req_dsc, void *a_resp_dsc, uint8_t *a_excode);
 int	t2r$tty_check(T2R$_SERIAL *);
 int	t2r$tty_speed_ok(int a_speed);
-int	t2r$tty_raw_relay(T2R$_SERIAL *, int a_sd, int a_idletmo, uint64_t *a_net2tty, uint64_t *a_tty2net);
+int	t2r$tty_raw_relay(T2R$_SERIAL *, int a_sd, int a_idletmo, int a_telnet, uint64_t *a_net2tty, uint64_t *a_tty2net);
+int	t2r$tty_send_break(T2R$_SERIAL *, int a_msec, int *a_relay);
 
 #ifdef __cplusplus
 }

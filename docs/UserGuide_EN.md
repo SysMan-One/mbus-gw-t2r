@@ -212,18 +212,18 @@ there `flow = "NONE"`.
 | `target` | **yes** | Which serial port to forward to --- must match a `device` from `serials` (capital and small letters are not told apart); if there is none, the whole file is refused | |
 | `connlm` | no | How many TCP clients may be connected to this port **at the same time**; one more is disconnected at once (`CONNLIMIT`). Default: 32 | 1..512 |
 | `idletmo` | no | A client which sends nothing for this many **seconds** is disconnected (`IDLETMO`). Default: 60 | 1..86400 |
-| `mode` | no | What the listener does: `"MODBUS"` is the MODBUS TCP to RTU gateway, `"RAW"` is a transparent stream of octets (see 3.3). Capital or small letters --- it does not matter. Any other word is an error. Default: `"MODBUS"` | `"MODBUS"`, `"RAW"` |
-| `takeover` | no | **Only for `RAW`.** `1`: a new client kicks the current client out (`RAWKICK`). `0`: a new client is rejected while another one is connected (`RAWBUSY`). In the `MODBUS` mode this key is an error. Default: 1 | 0..1 |
+| `mode` | no | What the listener does: `"MODBUS"` is the MODBUS TCP to RTU gateway, `"RAW"` is a transparent stream of octets (see 3.3), `"TELNET"` is the same for the `telnet` program, with BREAK (see 3.4). Capital or small letters --- it does not matter. Any other word is an error. Default: `"MODBUS"` | `"MODBUS"`, `"RAW"`, `"TELNET"` |
+| `takeover` | no | **Only for `RAW` and `TELNET`.** `1`: a new client kicks the current client out (`RAWKICK`). `0`: a new client is rejected while another one is connected (`RAWBUSY`). In the `MODBUS` mode this key is an error. Default: 1 | 0..1 |
 | `iotmo` | no | Reserved, not used yet | |
 
-In the `RAW` mode two defaults are different: `connlm` may only be 1, and `idletmo` is 86400 (not 60).
+In the `RAW` and `TELNET` modes two defaults are different: `connlm` may only be 1, and `idletmo` is 86400 (not 60).
 
 Notes for the very beginning:
 
 - Port **502** is the standard MODBUS TCP port, but on Linux ports below 1024 need root.
   If you do not want to run as root, use e.g. `5502` and point your client there.
 - Several `MODBUS` listeners may share one `target` --- the gateway will serialize their requests.
-  A `RAW` listener needs its serial port for itself (see 3.3).
+  A `RAW` or `TELNET` listener needs its serial port for itself (see 3.3).
 
 ### 3.3. The RAW (transparent) mode
 
@@ -278,7 +278,63 @@ serial device (`mbpoll -m rtu`, `minicom`, `pyserial`) works with the remote lin
 port. The speed is still taken from the `serials` record of the gateway. Tested: 1 MiB each way in
 blocks with CRC32 (no loss), four ports at once with `mbpoll`, 115200.
 
-A note for both modes: the serial input is "binary-clean" since X.00-14. The port does not change
+**BREAK.** A BREAK is not an octet, it is a state of the line, so a RAW stream of octets cannot
+carry it. If your device needs a BREAK, there are two ways: a listener in the `TELNET` mode (3.4),
+or the command `mbus-ctl send break` (4.3). The second one works for a RAW listener and for a
+MODBUS port too.
+
+### 3.4. The TELNET mode: consoles of Cisco, VAX and other equipment
+
+The `TELNET` mode is the RAW mode for the `telnet` program. All the RAW rules (3.3) hold here too:
+one client, the takeover, the port is for this listener only, the speed comes from `serials`, a day
+of silence. The differences:
+
+- The gateway talks to the client in the Telnet protocol. It offers the "one character at a time"
+  mode and binary data by itself. The device does the echo, not `telnet`.
+- **BREAK.** In `telnet` press `Ctrl+]`, then type `send brk`. The gateway first sends to the line
+  everything you typed before it, then holds a BREAK for 300 ms. The log shows `BRKSENT`.
+- The octet `0xFF` goes through both ways without a loss.
+- A plain "COM over TCP" program does not need this mode. It does not speak Telnet: use `RAW` for it.
+
+This way a machine with several USB adapters becomes a console server. The console port of a Cisco
+router or switch, the console of a VAX or an Alpha (OPA0:), the console of any server or modem goes
+to a listener of its own. The administrator opens it from anywhere in the network:
+
+```
+listeners = (
+	{ bind = "TCP:0.0.0.0:4001"; mode = "TELNET"; target = "/dev/ttyUSB1"; },
+	{ bind = "TCP:0.0.0.0:4002"; mode = "TELNET"; target = "/dev/ttyUSB2"; }
+);
+serials = (
+	{ device = "/dev/ttyUSB1"; chars = "9600, 8, N, 1"; flow = "NONE"; },
+	{ device = "/dev/ttyUSB2"; chars = "9600, 8, N, 1"; flow = "NONE"; }
+);
+```
+
+```
+$ telnet gateway 4001
+```
+
+One gateway serves up to 128 serial ports, and there can be any number of gateways in the network.
+The number of consoles is limited only by the number of adapters. A console usually wants
+`chars = "9600, 8, N, 1"` and `flow = "NONE"`.
+
+What to know about the BREAK:
+
+- **The adapter must be able to send a BREAK.** FTDI, CP210x and PL2303 can. If the driver cannot
+  (a pseudo terminal cannot, a cheap adapter may not), the kernel does nothing and tells no error.
+  The log still shows `BRKSENT`. Check your adapter on the bench before you go to the site.
+- **The line must be free.** If the device holds CTS off or has sent an XOFF, the data does not
+  leave. Then the gateway waits 2 seconds and does not send the BREAK (`BRKNODRAIN`).
+- **VAX.** A BREAK halts a VAX only if the console allows it (the Halt/Break enable switch).
+  Otherwise the BREAK does nothing.
+- **Cisco.** The password recovery needs a BREAK in the first seconds of the boot. Connect in
+  advance and send `send brk` as soon as the boot messages appear.
+
+The consoles of Cisco and VAX have not been tried with the gateway. The Telnet protocol and the
+order of the data around a BREAK have been tested on a pseudo terminal.
+
+A note for all the modes: the serial input is "binary-clean" since X.00-14. The port does not change
 CR into LF and does not cut the 8th bit any more. Before, an octet `0x0D` could arrive as
 `0x0A` on a port with the default settings.
 
@@ -335,8 +391,8 @@ architecture is the `DISTRIB_ARCH` line of `/etc/openwrt_release`): `.ipk` for O
 `.apk` for OpenWrt 25.12. The package needs nothing else, the router needs no network:
 
 ```
-# opkg install ./mbusgw-t2r_1.4.13-*_mipsel_24kc.ipk
-# apk add --allow-untrusted ./mbusgw-t2r_1.4.13-*_mipsel_24kc.apk
+# opkg install ./mbusgw-t2r_1.5.0-*_mipsel_24kc.ipk
+# apk add --allow-untrusted ./mbusgw-t2r_1.5.0-*_mipsel_24kc.apk
 ```
 
 The files are at other places than on Debian: the program is `/usr/sbin/mbusgw-t2r`, the
@@ -371,9 +427,11 @@ the gateway may use the file (rights `0660`), so type `sudo` in front of it.
 | `mbus-ctl reset connection 10.0.0.7` | Disconnect all the clients from this address (`10.0.0.7:44770` --- just one) |
 | `mbus-ctl reset connection /all` | Disconnect all the clients |
 | `mbus-ctl restart gateway` | Check the settings file and restart the gateway with it |
+| `mbus-ctl send break ttyUSB1` | Send a BREAK to the line `/dev/ttyUSB1` (300 ms; `/duration=1000` --- 1 second, 100 to 5000) |
+| `mbus-ctl send break 0` | The same for the line number 0 of `show lines` |
 | `mbus-ctl help` | The list of the commands |
 
-You may shorten the words: `sho conn /cont`, `sho lin`, `sho gw`, `reset conn 7`, `restart gw`.
+You may shorten the words: `sho conn /cont`, `sho lin`, `sho gw`, `reset conn 7`, `restart gw`, `send br 0`.
 `SERIALS` is the same as `LINES`, `GW` is the same as `GATEWAY`. Only `res` is too short: it can be
 `RESET` or `RESTART`.
 
@@ -392,6 +450,15 @@ Total: 2 connection(s)
 `Id` is the number of the connection for `reset`. `Sd` is the number in `[#8]` of the log lines of
 this client. `Errors` are the answers with a MODBUS exception plus the requests which broke the
 connection. For a RAW port the columns are `To line` and `From line`.
+
+**send break** sends a BREAK to a serial line. A console behind a RAW listener needs it: its client
+cannot send a BREAK (see 3.3, 3.4). Give the line by the last part of the device name (`ttyUSB1`)
+or by its number in `show lines`. Put a full name in double quotes (`'"/dev/ttyUSB1"'`): `mbus-ctl`
+takes a word which starts with `/` for an option. If a client is connected to the line, its session
+sends the BREAK: first the data of the client, then the BREAK, then the session goes on. If a
+MODBUS exchange holds the line, the gateway waits for it up to 3 seconds. The answer:
+`%T2R-S-CTLBRKSENT, A BREAK of 300 msec has been sent to </dev/ttyUSB1>`. The duration is
+rounded up to 100 ms.
 
 **restart gateway** step by step:
 
@@ -481,6 +548,8 @@ dislikes.**
 | `%T2R-W-CONNLIMIT, [...] --- the listener has reached its connection limit (N) --- the connection is rejected` | The port already has `connlm` clients connected | if they are all real clients, raise `connlm` of this listener; otherwise find who keeps the connections open: `ss -tn` |
 | `%T2R-W-IDLETMO, [...] No activity for the past N seconds (idletmo) --- close the connection` | A client has sent nothing for `idletmo` seconds | normal for a client which polls rarely --- it reconnects; to keep the connection, raise `idletmo` of this listener |
 | `%T2R-W-RAWBUSY, [...] --- the raw listener is busy and <takeover> is off --- the connection is rejected` | A client is already connected to the RAW port and `takeover = 0` | normal. Disconnect the first client, or set `takeover = 1` |
+| The log shows `BRKSENT`, but the console does not react to the BREAK | The adapter cannot send a BREAK (the kernel tells nothing); on a VAX the halt by BREAK is off by its switch | take an FTDI, CP210x or PL2303 adapter; on a VAX turn Halt/Break enable on (3.4) |
+| A client shows strange characters like `ÿû` right after the connect | The client is not `telnet` but a "COM over TCP" program or `nc` connected to a `TELNET` listener | such programs need `mode = "RAW"` |
 | `%T2R-E-TXDRAINTMO, [...] --- the request has not been transmitted in N msec` | The USB adapter took the request but did not send it out; the request gets exception 4 | the adapter or its USB link hangs: `dmesg \| tail`; replug the adapter or reboot the board. Since X.00-13ECO01 the line is not blocked by it: the next request tries again |
 | `TXDRAINTMO` on a port with `flow = "RTS/CTS"` | The device (or the cable) holds CTS off, so the gateway may not send | check that the cable has the RTS and CTS wires and that the device uses the RTS/CTS handshake (a device with DTR/DSR needs the cable of 3.1); if it does not, set `flow = "NONE"`. On a RAW listener the data from the client just does not go out; if the client goes, its last data may be dropped by `RAWSTALL`, or (USB) when the next client comes and CTS is still off; a client which comes at once may wait for that up to `iotmo`, 5 seconds at most (the data of the clients which come before the end of that wait is not dropped, it goes out in turn). While CTS is off a MODBUS request waits for it up to `iotmo`, then it is not sent at all (`CTSOFF`, exception 4). If CTS goes off in the middle, the rest of the request is discarded; a USB adapter of the usb-serial kind is closed and opened again for that (tried on FTDI) |
 | `%T2R-E-DEVLOCKERR` / `DEVBUSY` on every request of one port, the other ports are fine | Another request holds the line and does not end | update to X.00-13ECO01 or newer (an older gateway can hang forever in the serial driver). Before the restart, save what the stuck thread does: `for t in /proc/$(pidof mbusgw-t2r)/task/*; do echo $t $(cat $t/wchan); done` |
@@ -594,6 +663,12 @@ dislikes.**
 | `CTLNOBACK` | W | The gateway has not answered after the restart in time; read its log (`journalctl -u mbusgw-t2r`, `logread -e mbusgw-t2r`) |
 | `CTLRESETN` | S | `mbus-ctl reset connection` has disconnected this many clients |
 | `CTLBADSEL` | E | `mbus-ctl reset connection` needs a connection: an `Id` from `mbus-ctl sho conn`, an address `a.b.c.d`, `a.b.c.d:port` or `/all` |
+| `BRKSENT` | I | A BREAK has been sent to the line; its duration and who asked: `IAC BRK of the client` (the client of a TELNET listener) or `SEND BREAK of the operator` (`mbus-ctl send break`). If the device has not noticed it, check that the adapter can send a BREAK (3.4) |
+| `BRKNODRAIN` | W | No BREAK: the data has not left the line in 2 seconds. The device holds CTS off or has sent an XOFF. Check the cable and `flow` |
+| `BRKTMO` | W | `mbus-ctl send break`: the session on the line has not taken the BREAK in time. Repeat the command |
+| `BRKLATE` | W | `mbus-ctl send break`: the session has taken the BREAK but has not finished it in 11 seconds. Look for `BRKSENT` or `BRKNODRAIN` in the log |
+| `CTLBRKSENT` | S | `mbus-ctl send break`: the BREAK has been sent; `(by its RAW/TELNET session)` --- the session of the client on this line has sent it |
+| `CTLBRKLINE` | E | `mbus-ctl send break` without a line. Give the device (`ttyUSB1`) or the number from `show lines` |
 | `CTLSELCOL` | E | The connection given to `mbus-ctl reset connection` is not an id (1 to 4294967295), `a.b.c.d` (no leading zeros) or `a.b.c.d:port` (1 to 65535, no sign, no blanks); the column shows where it goes wrong |
 | `CTLCUT` | W | The answer did not fit into 64 KB (many hundreds of clients): the table is not full. Look at one listener's clients in its log |
 

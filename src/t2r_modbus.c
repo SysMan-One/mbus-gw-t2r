@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MODBUS"
-#define	__IDENT__	"V.01-04ECO01"
-#define	__REV__		"01.04.01"
+#define	__IDENT__	"V.01-05"
+#define	__REV__		"01.05.00"
 
 /*
 **++
@@ -47,6 +47,9 @@
 **				shown - the function code was read one octet past the data. t2r$ascii_pdu2rtu(), t2r$rtu_pdu2ascii()
 **				are removed: never called, no prototypes, the names were inverted against the bodies. <g_exit_flag>,
 **				<g_trace> come from t2r_defs.h.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - RRL: the product version V.01-05 (package 1.5.0), no code
+**				change in this module.
 **--
 */
 

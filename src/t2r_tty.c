@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-TTY"
-#define	__IDENT__	"V.01-04ECO11"
-#define	__REV__		"01.04.11"
+#define	__IDENT__	"V.01-05"
+#define	__REV__		"01.05.00"
 
 /*
 **++
@@ -214,6 +214,13 @@
 **				fixed.  A raw /dev/ttyUSBn may give one DEVOPNERR errno 13 on a replug, while udev sets its mode. It was retried silently for ever.
 **				s_tty_tx_purge(): the errno of a failed reopen comes from .openerr - the errno after s_tty_open() could
 **				be one of a close() or of the message output.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - The BREAK of a line. t2r$tty_raw_relay() takes <a_telnet>: a TELNET
+**				listener relays inside the Telnet framing (s_tn_*(): 0xFF doubled, the negotiation of ECHO, SGA,
+**				BINARY answered, an IAC BRK of the client is a BREAK after the data before it). s_tty_break(): the
+**				output must leave the line in T2R$K_BRK_DRAIN_MSEC (BRKNODRAIN), then TCSBRKP. t2r$tty_send_break()
+**				(SEND BREAK of the control channel) hands the request to a running RAW/TELNET session of the line
+**				(.brk_msec, s_tty_relay_brk(), s_tty_relay_mark()) or takes the line itself.
 **--
 */
 #ifndef	_GNU_SOURCE								/* POLLRDHUP; the musl build gives -D_GNU_SOURCE */
@@ -2383,6 +2390,480 @@ MODBUS_REQ_T	*l_req_pdu;
 
 
 /*
+ * The Telnet framing of a TELNET listener (RFC 854, the option negotiation of RFC 1143 for the few options
+ * which a console needs): a client gets every octet of the line, 0xFF doubled; IAC BRK of the client is a
+ * BREAK of the line. The gateway offers WILL ECHO and WILL SGA (the device echoes, the client goes to the
+ * character at a time mode), WILL/DO BINARY (no CR NUL / CR LF of the NVT); everything else is refused.
+ * A client which refuses BINARY gets its CR NUL / CR LF taken as a CR; the octets of the line go to it as
+ * they are (a bare CR is not followed by a NUL): the clients in use take a bare CR.
+ */
+enum	{
+	TN$K_SE = 240, TN$K_NOP, TN$K_DM, TN$K_BRK, TN$K_IP, TN$K_AO, TN$K_AYT, TN$K_EC, TN$K_EL, TN$K_GA,
+	TN$K_SB, TN$K_WILL, TN$K_WONT, TN$K_DO, TN$K_DONT, TN$K_IAC
+};
+
+enum	{ TN$K_OPT_BINARY = 0, TN$K_OPT_ECHO = 1, TN$K_OPT_SGA = 3 };
+
+enum	{ TN$K_ST_DATA = 0, TN$K_ST_CR, TN$K_ST_IAC, TN$K_ST_OPT, TN$K_ST_SB, TN$K_ST_SBIAC };	/* The decoder */
+
+enum	{ TN$K_Q_NO = 0, TN$K_Q_YES, TN$K_Q_WANTYES };				/* An option, RFC 1143 */
+
+#define	TN$K_RPLSZ	192							/* The answers to the negotiation	*/
+
+typedef struct	t2r_telnet_t {
+	int	state,								/* TN$K_ST_*				*/
+		verb,								/* WILL/WONT/DO/DONT of TN$K_ST_OPT	*/
+		brk;								/* IAC BRK is met: the decoder stops	*/
+	uint8_t	us[256],							/* TN$K_Q_* of our side of an option	*/
+		him[256];							/* - of the client's side		*/
+	uint8_t	rpl[TN$K_RPLSZ];						/* To the client, ahead of the line data */
+	int	rpl_len;
+} T2R$_TELNET;
+
+
+/*
+ *   DESCRIPTION: Queue a negotiation command for the client: IAC <a_verb> <a_opt>. A client which floods
+ *	the gateway with the requests loses the answers which do not fit: the negotiation is a courtesy.
+ *
+ *   INPUTS:
+ *	a_tn:		The Telnet state
+ *	a_verb:		TN$K_WILL, _WONT, _DO, _DONT
+ *	a_opt:		An option
+ *
+ *   OUTPUTS:
+ *	a_tn:		.rpl, .rpl_len
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_tn_put (
+		T2R$_TELNET	*a_tn,
+		int		a_verb,
+		int		a_opt
+		)
+{
+	if ( (a_tn->rpl_len + 3) > (int) sizeof(a_tn->rpl) )
+		return;
+
+	a_tn->rpl[a_tn->rpl_len++] = TN$K_IAC;
+	a_tn->rpl[a_tn->rpl_len++] = (uint8_t) a_verb;
+	a_tn->rpl[a_tn->rpl_len++] = (uint8_t) a_opt;
+}
+
+
+/*
+ *   DESCRIPTION: Start the Telnet framing: offer the options of a console (see above).
+ *
+ *   OUTPUTS:
+ *	a_tn:		The Telnet state, the offer is queued in .rpl
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_tn_init (
+		T2R$_TELNET	*a_tn
+		)
+{
+	memset(a_tn, 0, sizeof(T2R$_TELNET));
+
+	a_tn->us[TN$K_OPT_ECHO] = a_tn->us[TN$K_OPT_SGA] = a_tn->us[TN$K_OPT_BINARY] = TN$K_Q_WANTYES;
+	a_tn->him[TN$K_OPT_SGA] = a_tn->him[TN$K_OPT_BINARY] = TN$K_Q_WANTYES;
+
+	s_tn_put(a_tn, TN$K_WILL, TN$K_OPT_ECHO);
+	s_tn_put(a_tn, TN$K_WILL, TN$K_OPT_SGA);
+	s_tn_put(a_tn, TN$K_DO, TN$K_OPT_SGA);
+	s_tn_put(a_tn, TN$K_WILL, TN$K_OPT_BINARY);
+	s_tn_put(a_tn, TN$K_DO, TN$K_OPT_BINARY);
+}
+
+
+/*
+ *   DESCRIPTION: A WILL, WONT, DO or DONT of the client (RFC 1143 without the queue bit: the gateway never
+ *	changes its mind). Our side: ECHO, SGA, BINARY are agreed to; the client's side: SGA, BINARY.
+ *
+ *   INPUTS:
+ *	a_tn:		The Telnet state
+ *	a_verb:		TN$K_WILL, _WONT, _DO, _DONT
+ *	a_opt:		The option
+ *
+ *   OUTPUTS:
+ *	a_tn:		.us, .him; an answer in .rpl
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_tn_opt (
+		T2R$_TELNET	*a_tn,
+		int		a_verb,
+		int		a_opt
+		)
+{
+int	l_ours = (a_opt == TN$K_OPT_ECHO) || (a_opt == TN$K_OPT_SGA) || (a_opt == TN$K_OPT_BINARY),
+	l_his = (a_opt == TN$K_OPT_SGA) || (a_opt == TN$K_OPT_BINARY);
+uint8_t	*l_q = ((a_verb == TN$K_WILL) || (a_verb == TN$K_WONT)) ? &a_tn->him[a_opt] : &a_tn->us[a_opt];
+
+	$IFTRACE(g_trace, "Telnet: the client says %s %d", (a_verb == TN$K_WILL) ? "WILL" : (a_verb == TN$K_WONT) ? "WONT"
+		: (a_verb == TN$K_DO) ? "DO" : "DONT", a_opt);
+
+	switch ( a_verb )
+		{
+		case	TN$K_WILL:						/* The client offers or agrees	*/
+		case	TN$K_DO:
+			if ( *l_q == TN$K_Q_WANTYES )
+				*l_q = TN$K_Q_YES;				/* The answer to our offer	*/
+			else if ( *l_q == TN$K_Q_NO )
+				{
+				if ( (a_verb == TN$K_WILL) ? l_his : l_ours )
+					{
+					*l_q = TN$K_Q_YES;
+					s_tn_put(a_tn, (a_verb == TN$K_WILL) ? TN$K_DO : TN$K_WILL, a_opt);
+					}
+				else	s_tn_put(a_tn, (a_verb == TN$K_WILL) ? TN$K_DONT : TN$K_WONT, a_opt);
+				}
+			break;
+
+		default:							/* WONT, DONT: refuses or stops	*/
+			if ( *l_q == TN$K_Q_YES )
+				s_tn_put(a_tn, (a_verb == TN$K_WONT) ? TN$K_DONT : TN$K_WONT, a_opt);
+
+			*l_q = TN$K_Q_NO;
+			break;
+		}
+}
+
+
+/*
+ *   DESCRIPTION: Take the data of a TELNET client out of its Telnet framing: IAC IAC is one 0xFF, the
+ *	negotiation is answered, the subnegotiation and the other commands are dropped, IAC BRK stops the
+ *	decoding (.brk = 1): the data before it must reach the line before the BREAK. While the client has
+ *	not agreed to send BINARY, the NUL or LF after a CR is dropped (the NVT end of line is CR NUL or CR LF,
+ *	a console wants a CR).
+ *
+ *   INPUTS:
+ *	a_tn:		The Telnet state
+ *	a_in:		The octets from the client
+ *	a_inlen:	Their number
+ *	a_outsz:	The room in a_out
+ *
+ *   OUTPUTS:
+ *	a_tn:		.state, .brk, the answers in .rpl
+ *	a_out:		The data for the line
+ *	a_outlen:	Its length
+ *
+ *   RETURNS:
+ *	The octets of a_in which have been taken
+ */
+static int	s_tn_decode (
+		T2R$_TELNET	*a_tn,
+	const uint8_t		*a_in,
+		int		a_inlen,
+		uint8_t		*a_out,
+		int		a_outsz,
+		int		*a_outlen
+		)
+{
+int	i, l_bin = (a_tn->him[TN$K_OPT_BINARY] == TN$K_Q_YES);
+uint8_t	l_c;
+
+	*a_outlen = 0;
+
+	for ( i = 0; (i < a_inlen) && (*a_outlen < a_outsz) && !a_tn->brk; i++ )
+		{
+		l_c = a_in[i];
+
+		switch ( a_tn->state )
+			{
+			case	TN$K_ST_CR:
+				a_tn->state = TN$K_ST_DATA;
+
+				if ( (l_c == '\0') || (l_c == '\n') )			/* The rest of the NVT end of line */
+					break;
+
+				/* Fall through - anything else is the data or a command */
+
+			case	TN$K_ST_DATA:
+				if ( l_c == TN$K_IAC )
+					a_tn->state = TN$K_ST_IAC;
+				else	{
+					a_out[(*a_outlen)++] = l_c;
+
+					if ( (l_c == '\r') && !l_bin )
+						a_tn->state = TN$K_ST_CR;
+					}
+				break;
+
+			case	TN$K_ST_IAC:
+				a_tn->state = TN$K_ST_DATA;
+
+				if ( l_c == TN$K_IAC )
+					a_out[(*a_outlen)++] = l_c;
+				else if ( (l_c >= TN$K_WILL) && (l_c <= TN$K_DONT) )
+					a_tn->verb = l_c, a_tn->state = TN$K_ST_OPT;
+				else if ( l_c == TN$K_SB )
+					a_tn->state = TN$K_ST_SB;
+				else if ( l_c == TN$K_BRK )
+					a_tn->brk = 1;
+				else	$IFTRACE(g_trace, "Telnet: the command %u of the client is ignored", l_c);
+				break;
+
+			case	TN$K_ST_OPT:
+				a_tn->state = TN$K_ST_DATA;
+				s_tn_opt(a_tn, a_tn->verb, l_c);
+				l_bin = (a_tn->him[TN$K_OPT_BINARY] == TN$K_Q_YES);
+				break;
+
+			case	TN$K_ST_SB:						/* Up to IAC SE			*/
+				if ( l_c == TN$K_IAC )
+					a_tn->state = TN$K_ST_SBIAC;
+				break;
+
+			default:							/* TN$K_ST_SBIAC		*/
+				a_tn->state = (l_c == TN$K_SE) ? TN$K_ST_DATA : TN$K_ST_SB;
+				break;
+			}
+		}
+
+	return	i;
+}
+
+
+/*
+ *   DESCRIPTION: Put the data of the line into the Telnet framing: every 0xFF is doubled.
+ *
+ *   INPUTS:
+ *	a_in:		The octets of the line
+ *	a_inlen:	Their number
+ *
+ *   OUTPUTS:
+ *	a_out:		The framed data, room for 2 * a_inlen octets
+ *
+ *   RETURNS:
+ *	The length of the framed data
+ */
+static int	s_tn_escape (
+	const uint8_t	*a_in,
+		int	a_inlen,
+		uint8_t	*a_out
+		)
+{
+int	l_len = 0;
+
+	for (int i = 0; i < a_inlen; i++)
+		{
+		if ( (a_out[l_len++] = a_in[i]) == TN$K_IAC )
+			a_out[l_len++] = TN$K_IAC;
+		}
+
+	return	l_len;
+}
+
+
+
+/*
+ *   DESCRIPTION: Send a BREAK to the line: the line is held in the space state for <a_msec> (rounded up to
+ *	100 msec: TCSBRKP). The output queued before must leave first: the kernel waits for it in the ioctl()
+ *	itself and without a time limit, so the queue (TIOCOUTQ) is watched here for T2R$K_BRK_DRAIN_MSEC at
+ *	most - a line held by CTS or by an XOFF gets no BREAK (BRKNODRAIN). A driver without the BREAK support
+ *	(a pseudo terminal, some USB adapters) does nothing and the call still succeeds: the kernel does not
+ *	tell. Must be called under the device lock.
+ *
+ *   INPUTS:
+ *	a_serial:	A context of the serial line, the device is open
+ *	a_msec:		The duration, msec
+ *	a_sd:		The socket of the client, for the messages; -1 - none (the control channel)
+ *	a_who:		Who has asked for it, for BRKSENT
+ *
+ *   OUTPUTS:
+ *	a_serial:	see s_tty_lost() - the device has gone
+ *
+ *   RETURNS:
+ *	T2R$__BRKSENT, T2R$__BRKNODRAIN, T2R$__DEVLOST, T2R$__TTYSYSERR (signalled)
+ */
+static int	s_tty_break (
+		T2R$_SERIAL	*a_serial,
+		int		a_msec,
+		int		a_sd,
+	const char		*a_who
+		)
+{
+int	l_rc, l_outq = 0, l_errno, l_deci = (a_msec + 99) / 100;
+struct timespec	l_now_ts, l_end_ts, l_tmo_ts = {.tv_sec = T2R$K_BRK_DRAIN_MSEC / 1000, .tv_nsec = (T2R$K_BRK_DRAIN_MSEC % 1000) * 1000000L},
+		l_step_ts = {.tv_nsec = 5000000L};
+
+	clock_gettime(CLOCK_MONOTONIC, &l_now_ts);
+	__util$add_time (&l_now_ts, &l_tmo_ts, &l_end_ts);
+
+	for ( ;; nanosleep(&l_step_ts, NULL) )
+		{
+		if ( 0 > (l_rc = ioctl(a_serial->fd, TIOCOUTQ, &l_outq)) )
+			{
+			$PUTMSG_FAO(T2R$__TTYSYSWRN, a_serial->fd, &a_serial->devname, "ioctl(TIOCOUTQ)", l_rc, errno);
+			break;
+			}
+
+		if ( !l_outq )
+			break;
+
+		clock_gettime(CLOCK_MONOTONIC, &l_now_ts);
+
+		if ( 0 < __util$cmp_time (&l_now_ts, &l_end_ts) )
+			return	$PUTMSG_FAO(T2R$__BRKNODRAIN, a_sd, &a_serial->devname, l_outq, T2R$K_BRK_DRAIN_MSEC);
+		}
+
+	if ( 0 > (l_rc = ioctl(a_serial->fd, TCSBRKP, l_deci)) )
+		{
+		l_errno = errno;
+
+		return	s_tty_gone_errno (l_errno) ? s_tty_lost (a_serial, "ioctl(TCSBRKP)", l_errno)
+			: (int) $PUTMSG_FAO(T2R$__TTYSYSERR, a_serial->fd, &a_serial->devname, "ioctl(TCSBRKP)", l_rc, l_errno);
+		}
+
+	return	$PUTMSG_FAO(T2R$__BRKSENT, a_sd, &a_serial->devname, l_deci * 100, a_who);
+}
+
+
+/*
+ *   DESCRIPTION: A relay session takes a SEND BREAK request of the control channel (t2r$tty_send_break()),
+ *	sends it and tells the result to the waiting control thread.
+ *
+ *   INPUTS:
+ *	a_serial:	A context of the serial line, the session holds the device lock
+ *	a_sd:		The socket of the client
+ *
+ *   OUTPUTS:
+ *	a_serial:	.brk_msec = 0, .brk_sts, .brk_gen + 1
+ *
+ *   RETURNS:
+ *	The status of s_tty_break(), STS$K_SUCCESS - no request
+ */
+static int	s_tty_relay_brk (
+		T2R$_SERIAL	*a_serial,
+		int		a_sd
+		)
+{
+int	l_msec, l_sts;
+
+	pthread_mutex_lock(&a_serial->brklock);
+
+	if ( !(l_msec = a_serial->brk_msec) )					/* Cancelled by a timed out waiter */
+		{
+		pthread_mutex_unlock(&a_serial->brklock);
+
+		return	STS$K_SUCCESS;
+		}
+
+	__atomic_store_n(&a_serial->brk_msec, 0, __ATOMIC_RELAXED);		/* The session peeks at it without the lock */
+	a_serial->brk_busy = 1;
+
+	pthread_mutex_unlock(&a_serial->brklock);
+
+	l_sts = s_tty_break (a_serial, l_msec, a_sd, "SEND BREAK of the operator");
+
+	pthread_mutex_lock(&a_serial->brklock);
+
+	a_serial->brk_busy = 0;
+	a_serial->brk_sts = l_sts;
+	a_serial->brk_gen++;
+	pthread_cond_broadcast(&a_serial->brkcond);
+
+	pthread_mutex_unlock(&a_serial->brklock);
+
+	return	l_sts;
+}
+
+
+/*
+ *   DESCRIPTION: Mark the line as served (or not) by a relay session: SEND BREAK hands its request to the
+ *	session while it runs. At the end a request which the session has not taken is dropped and its
+ *	waiter is woken up: it sends the BREAK itself.
+ *
+ *   INPUTS:
+ *	a_serial:	A context of the serial line, the device lock is held
+ *	a_on:		1 - the session starts, 0 - it ends
+ *
+ *   OUTPUTS:
+ *	a_serial:	.relay; .brk_msec = 0 at the end
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_tty_relay_mark (
+		T2R$_SERIAL	*a_serial,
+		int		a_on
+		)
+{
+	pthread_mutex_lock(&a_serial->brklock);
+
+	if ( !(a_serial->relay = a_on) )
+		{
+		__atomic_store_n(&a_serial->brk_msec, 0, __ATOMIC_RELAXED);
+		pthread_cond_broadcast(&a_serial->brkcond);
+		}
+
+	pthread_mutex_unlock(&a_serial->brklock);
+}
+
+
+/*
+ *   DESCRIPTION: Feed the octets of a TELNET client to the line buffer: decode them (s_tn_decode()) while the
+ *	buffer is empty; an IAC BRK is sent (s_tty_break()) when the data before it has been written.
+ *
+ *   INPUTS:
+ *	a_tn:		The Telnet state
+ *	a_serial:	A context of the serial line, the session holds the device lock
+ *	a_sd:		The socket of the client
+ *	a_in:		The octets from the client ...
+ *	a_inoff:	... the first one not taken yet
+ *	a_inlen:	... their number
+ *	a_out:		The line buffer, T2R$K_RAW_BUFSZ octets
+ *	a_outlen:	Its data, 0 - empty
+ *
+ *   OUTPUTS:
+ *	a_inoff, a_inlen: 0, 0 - all has been taken
+ *	a_out, a_outlen:  The data for the line
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, T2R$__DEVLOST - the line has gone during a BREAK
+ */
+static int	s_tn_feed (
+		T2R$_TELNET	*a_tn,
+		T2R$_SERIAL	*a_serial,
+		int		a_sd,
+	const uint8_t		*a_in,
+		int		*a_inoff,
+		int		*a_inlen,
+		uint8_t		*a_out,
+		int		*a_outlen
+		)
+{
+	while ( !*a_outlen )
+		{
+		if ( a_tn->brk )
+			{
+			a_tn->brk = 0;
+			s_tty_break (a_serial, T2R$K_BRK_MSEC_DEF, a_sd, "IAC BRK of the client");	/* A failure is signalled inside */
+
+			if ( a_serial->nodev )
+				return	T2R$__DEVLOST;
+
+			continue;
+			}
+
+		if ( *a_inoff >= *a_inlen )
+			{
+			*a_inoff = *a_inlen = 0;
+			break;
+			}
+
+		*a_inoff += s_tn_decode (a_tn, a_in + *a_inoff, *a_inlen - *a_inoff, a_out, T2R$K_RAW_BUFSZ, a_outlen);
+		}
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
  *   DESCRIPTION: The RAW listener mode: relay the octets as is between the TCP socket of a client
  *	and the serial line, in both directions at once, until the client goes away. The serial line
  *	is taken for an exclusive use (s_tty_lock()) for the whole session: a session which takes the
@@ -2401,17 +2882,24 @@ MODBUS_REQ_T	*l_req_pdu;
  *	is reopened at the start (s_tty_reopen()); if it is still not there the session ends at once.
  *	A hangup or EIO/ENODEV/ENXIO of the line closes the device (s_tty_lost()) and ends the session.
  *
+ *	A TELNET listener (a_telnet) relays the same way inside the Telnet framing (s_tn_decode(),
+ *	s_tn_escape()): the negotiation is answered ahead of the line data, an IAC BRK of the client is a
+ *	BREAK of the line after the data before it has been written (s_tn_feed()). A SEND BREAK of the
+ *	control channel is taken between the portions to the line (s_tty_relay_brk()) in either mode.
+ *
  *   INPUTS:
  *	a_serial:	A context of the serial line (opened by t2r$tty_open())
  *	a_sd:		The TCP socket of the client
  *	a_idletmo:	The idle timeout, seconds
+ *	a_telnet:	1 - the Telnet framing (a TELNET listener), 0 - the octets as is (RAW)
  *
  *   IMPLICIT INPUTS:
  *	g_exit_flag, g_trace
  *
  *   OUTPUTS:
  *	a_net2tty:	The octets which have been written to the line
- *	a_tty2net:	The octets which have been sent to the client
+ *	a_tty2net:	The octets which have been sent to the client (TELNET: the doubled 0xFF and the
+ *			negotiation too - what has gone to the socket)
  *
  *   RETURNS:
  *	STS$K_SUCCESS	- the client has gone away or the gateway is stopping
@@ -2427,17 +2915,20 @@ int	t2r$tty_raw_relay (
 		T2R$_SERIAL	*a_serial,
 			int	a_sd,
 			int	a_idletmo,
+			int	a_telnet,
 		uint64_t	*a_net2tty,
 		uint64_t	*a_tty2net
 			)
 {
 enum {FD$K_NET = 0, FD$K_TTY = 1, FD$K_MAX};
 int	l_waited, l_rc, l_sts = STS$K_SUCCESS, l_n2t_len = 0, l_n2t_off = 0, l_t2n_len = 0, l_t2n_off = 0, l_hup = 0, l_errno,
-	l_stall_sec, l_outq = 0, l_outq_last = -1, l_purged = 0;
+	l_stall_sec, l_outq = 0, l_outq_last = -1, l_purged = 0, l_nin_len = 0, l_nin_off = 0, l_inpend;
 ssize_t	l_cnt;
 struct pollfd	l_pfd[FD$K_MAX];
 struct timespec	l_now, l_lastio, l_start;
-uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
+uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[2 * T2R$K_RAW_BUFSZ],		/* TELNET: 0xFF is doubled	*/
+	l_nin[T2R$K_RAW_BUFSZ], l_tin[T2R$K_RAW_BUFSZ];			/* TELNET: before the framing is undone/done */
+T2R$_TELNET	l_tn;
 
 
 	*a_net2tty = *a_tty2net = 0;
@@ -2522,8 +3013,44 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 	l_pfd[FD$K_NET].fd = a_sd;
 	l_pfd[FD$K_TTY].fd = a_serial->fd;
 
+	if ( a_telnet )
+		s_tn_init (&l_tn);
+
+	s_tty_relay_mark (a_serial, 1);							/* SEND BREAK comes to us now */
+
 	while ( !g_exit_flag )
 		{
+		/*
+		 * The line buffer is empty: TELNET decodes what the client has sent (an IAC BRK is sent to
+		 * the line here), a SEND BREAK of the operator goes to the line, the negotiation answers go
+		 * to the client when its buffer is empty - never inside a portion of the line data.
+		 */
+		if ( !l_n2t_len )
+			{
+			if ( a_telnet && !(1 & (l_sts = s_tn_feed (&l_tn, a_serial, a_sd, l_nin, &l_nin_off, &l_nin_len, l_n2t, &l_n2t_len))) )
+				break;
+
+			if ( !l_n2t_len && __atomic_load_n(&a_serial->brk_msec, __ATOMIC_RELAXED) )
+				{
+				s_tty_relay_brk (a_serial, a_sd);			/* A failure is signalled inside */
+
+				if ( a_serial->nodev )
+					{
+					l_sts = T2R$__DEVLOST;
+					break;
+					}
+				}
+			}
+
+		if ( a_telnet && !l_t2n_len && l_tn.rpl_len && !l_hup )
+			{
+			memcpy(l_t2n, l_tn.rpl, l_tn.rpl_len);
+			l_t2n_len = l_tn.rpl_len;
+			l_t2n_off = l_tn.rpl_len = 0;
+			}
+
+		l_inpend = l_n2t_len || l_nin_len;					/* The client's data is not written yet */
+
 		/*
 		 * Only the direction which has a room is read, only the one which has a data is written.
 		 * After a hangup of the client (a close, a shutdown() by a takeover) the socket is left out
@@ -2531,8 +3058,8 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 		 * POLLRDHUP is asked for always, a polled socket would spin the loop until a slow line has
 		 * swallowed the data.
 		 */
-		l_pfd[FD$K_NET].fd = (l_hup && l_n2t_len) ? -1 : a_sd;
-		l_pfd[FD$K_NET].events = (l_n2t_len ? 0 : POLLIN) | (l_t2n_len ? POLLOUT : 0) | POLLRDHUP;
+		l_pfd[FD$K_NET].fd = (l_hup && l_inpend) ? -1 : a_sd;
+		l_pfd[FD$K_NET].events = (l_inpend ? 0 : POLLIN) | (l_t2n_len ? POLLOUT : 0) | POLLRDHUP;
 		l_pfd[FD$K_TTY].events = ((l_t2n_len || l_hup) ? 0 : POLLIN) | (l_n2t_len ? POLLOUT : 0);
 		l_pfd[FD$K_NET].revents = l_pfd[FD$K_TTY].revents = 0;
 
@@ -2556,7 +3083,7 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 			 * move for <l_stall_sec> (CTS is off, an XOFF has stopped the output) waiting on would keep the line
 			 * from every next client up to <idletmo>: the data is dropped.
 			 */
-			if ( l_hup && l_n2t_len )
+			if ( l_hup && l_inpend )
 				{
 				if ( !ioctl(a_serial->fd, TIOCOUTQ, &l_outq) )
 					{
@@ -2569,7 +3096,7 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 				if ( (l_lastio.tv_sec + l_stall_sec) < l_now.tv_sec )
 					{
 					l_sts = $PUTMSG_FAO(T2R$__RAWSTALL, a_sd, &a_serial->devname, l_stall_sec,
-						l_n2t_len - l_n2t_off + ((0 < l_outq_last) ? l_outq_last : 0));
+						l_n2t_len - l_n2t_off + l_nin_len - l_nin_off + ((0 < l_outq_last) ? l_outq_last : 0));
 					l_purged = 1 & s_tty_tx_purge (a_serial);	/* A failure is signalled inside */
 					break;
 					}
@@ -2616,9 +3143,9 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 		 * Client -> line. POLLRDHUP/POLLHUP come together with the last data of a closed connection: the data is
 		 * read first, the close is seen as recv() == 0 on the next round.
 		 */
-		if ( (!l_n2t_len) && (l_pfd[FD$K_NET].revents & (POLLIN | POLLHUP | POLLRDHUP)) )
+		if ( (!l_inpend) && (l_pfd[FD$K_NET].revents & (POLLIN | POLLHUP | POLLRDHUP)) )
 			{
-			if ( !(l_cnt = recv(a_sd, l_n2t, sizeof(l_n2t), MSG_DONTWAIT)) )
+			if ( !(l_cnt = recv(a_sd, a_telnet ? l_nin : l_n2t, T2R$K_RAW_BUFSZ, MSG_DONTWAIT)) )
 				{
 				$PUTMSG_FAO(T2R$__PEERCLOSE, a_sd);
 				break;
@@ -2631,6 +3158,16 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 					l_sts = $PUTMSG_FAO(T2R$__NETSYSERR, a_sd, "recv()", (int) l_cnt, errno);
 					break;
 					}
+				}
+			else if ( a_telnet )
+				{
+				l_nin_len = (int) l_cnt;
+				l_nin_off = 0;
+
+				$IFTRACE(g_trace, "[#%d] client -> <%.*s>: %d octets of Telnet", a_sd, $ASC(&a_serial->devname), l_nin_len);
+
+				if ( !(1 & (l_sts = s_tn_feed (&l_tn, a_serial, a_sd, l_nin, &l_nin_off, &l_nin_len, l_n2t, &l_n2t_len))) )
+					break;
 				}
 			else	{
 				l_n2t_len = (int) l_cnt;
@@ -2663,7 +3200,7 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 		/* Line -> client. VMIN = VTIME = 0: read() == 0 is "no data yet", not a hangup */
 		if ( (!l_t2n_len) && (l_pfd[FD$K_TTY].revents & POLLIN) )
 			{
-			if ( 0 > (l_cnt = read(a_serial->fd, l_t2n, sizeof(l_t2n))) )
+			if ( 0 > (l_cnt = read(a_serial->fd, a_telnet ? l_tin : l_t2n, T2R$K_RAW_BUFSZ)) )
 				{
 				if ( ((l_errno = errno) != EAGAIN) && (l_errno != EWOULDBLOCK) && (l_errno != EINTR) )
 					{
@@ -2674,7 +3211,7 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 				}
 			else if ( l_cnt )
 				{
-				l_t2n_len = (int) l_cnt;
+				l_t2n_len = a_telnet ? s_tn_escape (l_tin, (int) l_cnt, l_t2n) : (int) l_cnt;
 				l_t2n_off = 0;
 
 				$IFTRACE(g_trace, "[#%d] <%.*s> -> client: %d octets", a_sd, $ASC(&a_serial->devname), l_t2n_len);
@@ -2701,6 +3238,8 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 			}
 		}
 
+	s_tty_relay_mark (a_serial, 0);							/* SEND BREAK does it itself now */
+
 	if ( l_purged )
 		a_serial->raw_left = 0;
 	else if ( *a_net2tty && !a_serial->nodev )					/* For s_tty_raw_leftover() */
@@ -2708,6 +3247,143 @@ uint8_t	l_n2t[T2R$K_RAW_BUFSZ], l_t2n[T2R$K_RAW_BUFSZ];
 		a_serial->raw_left = 1;
 		clock_gettime(CLOCK_MONOTONIC, &a_serial->raw_end);
 		}
+
+	s_tty_unlock (a_serial);
+
+	return	l_sts;
+}
+
+
+
+/*
+ *   DESCRIPTION: SEND BREAK of the control channel: send a BREAK to a serial line. A RAW or TELNET session
+ *	holds the line for hours, so while one runs the request is handed to its thread (.brk_msec, taken by
+ *	s_tty_relay_brk() when the line buffer of the session is empty: within T2R$K_RAW_POLL_MSEC on an idle
+ *	line, later while a client pastes to a slow line) and its result is waited for: T2R$K_BRK_WAIT_MSEC for
+ *	the session to take it (BRKTMO), T2R$K_BRK_HARD_MSEC more at most while it is being sent (BRKLATE). A
+ *	request dropped by a session which ends at a takeover is handed to the next one if that one has started
+ *	by then; otherwise it is sent here, if the new session does not hold the line already (DEVBUSY). Otherwise the line is taken here (a MODBUS exchange holds it for
+ *	T2R$K_BRK_LOCK_MSEC at most, or DEVBUSY) and the BREAK is sent by this thread. A session which ends
+ *	before it has taken the request leaves the line free: the request is sent here then.
+ *
+ *   INPUTS:
+ *	a_serial:	A context of the serial line which a listener uses
+ *	a_msec:		The duration, msec (T2R$K_BRK_MSEC_MIN .. _MAX)
+ *
+ *   OUTPUTS:
+ *	a_relay:	1 - sent by a relay session, 0 - by this thread
+ *
+ *   RETURNS:
+ *	T2R$__BRKSENT	- has been sent
+ *	STS$K_WARN	- another SEND BREAK of the line is in progress (not signalled; the control channel has one
+ *			  thread and waits for each request, so only a timed out one may be still in progress)
+ *	T2R$__BRKTMO	- the session has not taken it in time, not sent (signalled)
+ *	T2R$__BRKLATE	- the session has taken it, its result is not known yet: see the log (signalled)
+ *	T2R$__DEVBUSY	- the line has not been taken in time (signalled)
+ *	T2R$__DEVABSENT	- the device is absent (not signalled)
+ *	otherwise	- see s_tty_break()
+ */
+int	t2r$tty_send_break (
+		T2R$_SERIAL	*a_serial,
+		int		a_msec,
+		int		*a_relay
+		)
+{
+int	l_rc, l_sts;
+uint32_t l_gen;
+struct timespec	l_now_ts, l_end_ts, l_tmo_ts = {.tv_sec = T2R$K_BRK_WAIT_MSEC / 1000, .tv_nsec = (T2R$K_BRK_WAIT_MSEC % 1000) * 1000000L},
+		l_hard_ts = {.tv_sec = T2R$K_BRK_HARD_MSEC / 1000, .tv_nsec = (T2R$K_BRK_HARD_MSEC % 1000) * 1000000L};
+
+	*a_relay = 0;
+
+	pthread_mutex_lock(&a_serial->brklock);
+
+	if ( a_serial->relay )
+		{
+		*a_relay = 1;
+
+		if ( a_serial->brk_msec || a_serial->brk_busy )
+			{
+			pthread_mutex_unlock(&a_serial->brklock);
+
+			return	STS$K_WARN;
+			}
+
+		l_gen = a_serial->brk_gen;
+		__atomic_store_n(&a_serial->brk_msec, a_msec, __ATOMIC_RELAXED);	/* The session peeks at it without the lock */
+
+		clock_gettime(CLOCK_MONOTONIC, &l_now_ts);				/* .brkcond runs by CLOCK_MONOTONIC */
+		__util$add_time (&l_now_ts, &l_tmo_ts, &l_end_ts);
+
+		__util$add_time (&l_end_ts, &l_hard_ts, &l_hard_ts);			/* The wait ends here whatever happens */
+
+		while ( (l_gen == a_serial->brk_gen) && a_serial->relay )
+			{
+			/*
+			 * A takeover: the old session has dropped the request at its end and the new one has
+			 * started before we have got the lock back - hand the request to the new one.
+			 */
+			if ( !a_serial->brk_msec && !a_serial->brk_busy )
+				__atomic_store_n(&a_serial->brk_msec, a_msec, __ATOMIC_RELAXED);
+
+			if ( ETIMEDOUT != (l_rc = pthread_cond_timedwait(&a_serial->brkcond, &a_serial->brklock, &l_end_ts)) )
+				continue;
+
+			if ( !a_serial->brk_busy )					/* Not taken: cancel it */
+				break;
+
+			/*
+			 * Being sent: the drain wait and the BREAK itself end in T2R$K_BRK_DRAIN_MSEC + <a_msec>;
+			 * the kernel may still hang in its own drain (TCSBRKP) - the control thread does not
+			 * wait for it past <l_hard_ts>, the session reports the result to its log.
+			 */
+			clock_gettime(CLOCK_MONOTONIC, &l_now_ts);
+
+			if ( 0 <= __util$cmp_time (&l_now_ts, &l_hard_ts) )
+				break;
+
+			l_end_ts = l_hard_ts;
+			}
+
+		if ( l_gen != a_serial->brk_gen )					/* Done by the session */
+			{
+			l_sts = a_serial->brk_sts;
+			pthread_mutex_unlock(&a_serial->brklock);
+
+			return	l_sts;
+			}
+
+		if ( a_serial->brk_busy )						/* Taken, still being sent */
+			{
+			pthread_mutex_unlock(&a_serial->brklock);
+
+			return	$PUTMSG_FAO(T2R$__BRKLATE, &a_serial->devname, T2R$K_BRK_WAIT_MSEC + T2R$K_BRK_HARD_MSEC);
+			}
+
+		__atomic_store_n(&a_serial->brk_msec, 0, __ATOMIC_RELAXED);
+
+		if ( a_serial->relay )
+			{
+			pthread_mutex_unlock(&a_serial->brklock);
+
+			return	$PUTMSG_FAO(T2R$__BRKTMO, &a_serial->devname, T2R$K_BRK_WAIT_MSEC);
+			}
+
+		*a_relay = 0;								/* The session has ended: do it here */
+		}
+
+	pthread_mutex_unlock(&a_serial->brklock);
+
+	clock_gettime(CLOCK_REALTIME, &l_now_ts);					/* pthread_mutex_timedlock() runs by it */
+	l_tmo_ts.tv_sec = T2R$K_BRK_LOCK_MSEC / 1000;
+	l_tmo_ts.tv_nsec = (T2R$K_BRK_LOCK_MSEC % 1000) * 1000000L;
+	__util$add_time (&l_now_ts, &l_tmo_ts, &l_end_ts);
+
+	if ( (l_rc = pthread_mutex_timedlock(&a_serial->lock, &l_end_ts)) )
+		return	$PUTMSG_FAO(T2R$__DEVBUSY, a_serial->fd, &a_serial->devname);
+
+	if ( 1 & (l_sts = s_tty_reopen (a_serial)) )
+		l_sts = s_tty_break (a_serial, a_msec, -1, "SEND BREAK of the operator");
 
 	s_tty_unlock (a_serial);
 

@@ -12,6 +12,11 @@
 #   cont	- mbus-ctl SHOW CONNECTIONS /CONTINUOUS=1 redraws until SIGINT, exits 0
 #   reset	- RESET CONNECTIONS by id, by address:port, by address, /ALL; the clients get a FIN, CTLRESET in the log
 #   raw		- a RAW listener: its session and the live octet counters
+#   telnet	- a TELNET listener: the offer of ECHO/SGA/BINARY, the refusals, 0xFF doubled both ways, the subnegotiation
+#		  dropped, CR NUL / CR LF of a client without BINARY, IAC BRK -> BRKSENT, the mode in SHOW
+#   brk		- SEND BREAK: by device and by line number, to a line with and without a RAW session, the duration
+#		  rounded up to 100 msec, the refusals; mbus-ctl SEND BREAK (a pty has no BREAK: the log and the
+#		  answers are checked, not the line)
 #   restart	- RESTART GATEWAY: the same pid, a new start time, the clients are dropped, a new client works;
 #		  a broken settings file: RESTART is refused, the gateway goes on
 #   sock	- the socket rights 0660, a stale socket of a killed gateway is replaced, a second gateway on the same
@@ -26,13 +31,14 @@
 #	29-NOV-2026	CLD	V.01-04ECO08: a selector refused by $SCAN_FAO is CTLSELCOL with the column (was CTLBADSEL);
 #				a port with a sign is refused.
 #	29-NOV-2026	CLD	V.01-04ECO09: cont - /CONTINUOUS=4294967297 is cut to INT_MAX, not wrapped to 1 (TheWorks 48-116).
+#	04-DEC-2026	CLD	V.01-04ECO15: telnet, brk (TheWorks 49-96, 49-97).
 #
 import argparse, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, tty
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--gw', default='./build-ctl/mbusgw-t2r')
 ap.add_argument('--ctl', default='./build-ctl/mbus-ctl')
-ap.add_argument('tests', nargs='*', default=['proto', 'util', 'cont', 'reset', 'raw', 'restart', 'sock'])
+ap.add_argument('tests', nargs='*', default=['proto', 'util', 'cont', 'reset', 'raw', 'telnet', 'brk', 'restart', 'sock'])
 a = ap.parse_args()
 GW, CTL = os.path.abspath(a.gw), os.path.abspath(a.ctl)
 TMP = tempfile.mkdtemp(prefix='t2r_ctl_')
@@ -102,19 +108,22 @@ def rtu_slave(line):
 
 
 def echo_dev(line):
-    """A RAW device: echoes everything back."""
+    """A RAW device: echoes everything back, keeps a copy in line.got."""
+    line.got = b''
     def run():
         while not line.stop:
             if select.select([line.m], [], [], 0.05)[0]:
                 try:
-                    os.write(line.m, os.read(line.m, 512))
+                    d = os.read(line.m, 512)
+                    line.got += d
+                    os.write(line.m, d)
                 except OSError:
                     return
     threading.Thread(target=run, daemon=True).start()
 
 
 class Gateway:
-    def __init__(self, name, lines, raw=None, control=None, extra_args=()):
+    def __init__(self, name, lines, raw=None, control=None, extra_args=(), rawmode='RAW'):
         """lines: [(pty name, tcp port)] MODBUS listeners; raw: (pty name, tcp port) of a RAW listener."""
         self.conf = os.path.join(TMP, f'{name}.conf')
         self.log = os.path.join(TMP, f'{name}.log')
@@ -122,7 +131,7 @@ class Gateway:
         lsn = [f'{{ bind = "TCP:127.0.0.1:{p}"; connlm = 8; target = "{d}"; }}' for d, p in lines]
         ser = [f'{{ device = "{d}"; chars = "115200, 8, N, 1"; iotmo = 500; }}' for d, _ in lines]
         if raw:
-            lsn.append(f'{{ bind = "TCP:127.0.0.1:{raw[1]}"; mode = "RAW"; target = "{raw[0]}"; }}')
+            lsn.append(f'{{ bind = "TCP:127.0.0.1:{raw[1]}"; mode = "{rawmode}"; target = "{raw[0]}"; }}')
             ser.append(f'{{ device = "{raw[0]}"; chars = "115200, 8, N, 1"; }}')
         self.write_conf(f'listeners = ( {", ".join(lsn)} );\nserials = ( {", ".join(ser)} );\n')
         self.p = subprocess.Popen([GW, '/settings=' + self.conf, '/control=' + self.sock, *extra_args],
@@ -156,7 +165,7 @@ class Gateway:
 MAGIC = b'MBUSCTL'
 HDR = struct.Struct('>8sIII')
 WORD, LONGWORD, QWORD, BBLOCK = 3, 4, 5, 0
-CMD = dict(SHOW_GATEWAY=1, SHOW_LINES=2, SHOW_CONNECTIONS=3, RESET_CONNECTIONS=4, RESTART_GATEWAY=5)
+CMD = dict(SHOW_GATEWAY=1, SHOW_LINES=2, SHOW_CONNECTIONS=3, RESET_CONNECTIONS=4, RESTART_GATEWAY=5, SEND_BREAK=6)
 REC = {1: 'GATEWAY', 2: 'LISTENER', 3: 'LINE', 4: 'CONN', 5: 'RESET', 6: 'CHECK'}
 STATE = ['DOWN', 'UP', 'CLOSED', 'ABSENT', 'OPEN']
 TAGS = {1: 'rec', 2: 'reason', 3: 'text', 4: 'count', 5: 'all', 6: 'cut',
@@ -166,7 +175,8 @@ TAGS = {1: 'rec', 2: 'reason', 3: 'text', 4: 'count', 5: 'all', 6: 'cut',
         40: 'sessions', 41: 'accepted', 42: 'rejected',
         48: 'line', 49: 'device', 50: 'baud', 51: 'databits', 52: 'parity', 53: 'stopbits', 54: 'iotmo', 55: 'lategd',
         56: 'rs485', 57: 'addts',
-        64: 'id', 65: 'sd', 66: 'since', 67: 'reset', 68: 'nreq', 69: 'nans', 70: 'nerr', 71: 'nrx', 72: 'ntx'}
+        64: 'id', 65: 'sd', 66: 'since', 67: 'reset', 68: 'nreq', 69: 'nans', 70: 'nerr', 71: 'nrx', 72: 'ntx',
+        80: 'brkmsec', 81: 'relay'}
 TAG = {v: k for k, v in TAGS.items()}
 FMT = {WORD: '>H', LONGWORD: '>I', QWORD: '>Q'}
 
@@ -464,6 +474,112 @@ def t_raw():
     except (ConnectionResetError, socket.timeout):
         eof = False
     check('raw reset', rc == 0 and eof, out)
+    sk.close()
+    gw.stop(); ln.close(); rl.close()
+
+
+IAC, DONT, DO, WONT, WILL, SB, SE, BRK = 255, 254, 253, 252, 251, 250, 240, 243
+OFFER = bytes([IAC, WILL, 1, IAC, WILL, 3, IAC, DO, 3, IAC, WILL, 0, IAC, DO, 0])
+
+
+def recv_for(sk, secs=0.5):
+    """All the octets which come in <secs>."""
+    d, t0 = b'', time.time()
+    sk.settimeout(0.05)
+    while time.time() - t0 < secs:
+        try:
+            c = sk.recv(4096)
+            if not c:
+                break
+            d += c
+        except socket.timeout:
+            pass
+    return d
+
+
+def t_telnet():
+    gw, ln, port, rl, rport = setup('telnet', raw=True, rawmode='TELNET')
+    check('telnet listener added', 'TELNET (takeover)' in gw.text(), gw.text()[-400:])
+    sk = socket.create_connection(('127.0.0.1', rport), timeout=5)
+    got = recv_for(sk)
+    check('telnet offer', got == OFFER, got.hex())
+    # The answers to our offer, then a request we refuse on each side
+    sk.sendall(bytes([IAC, DO, 1, IAC, DO, 3, IAC, WILL, 3, IAC, DO, 0, IAC, WILL, 0]))
+    got = recv_for(sk)
+    check('telnet agreed, no answer', got == b'', got.hex())
+    sk.sendall(bytes([IAC, DO, 24, IAC, WILL, 31]))
+    got = recv_for(sk)
+    check('telnet refusals', got == bytes([IAC, WONT, 24, IAC, DONT, 31]), got.hex())
+    rl.got = b''
+    sk.sendall(b'a' + bytes([IAC, IAC]) + b'b' + bytes([IAC, SB, 24, 0]) + b'xterm' + bytes([IAC, SE]) + b'\r\x00c')
+    got = recv_for(sk)
+    check('telnet 0xFF, SB dropped, binary CR NUL kept (device)', rl.got == b'a\xffb\r\x00c', rl.got.hex())
+    check('telnet 0xFF doubled to the client', got == b'a\xff\xffb\r\x00c', got.hex())
+    rl.got = b''
+    sk.sendall(b'xy' + bytes([IAC, BRK]) + b'z')
+    got = recv_for(sk)
+    check('telnet IAC BRK: the data around it', rl.got == b'xyz' and got == b'xyz', f'{rl.got} {got}')
+    check('telnet IAC BRK: BRKSENT', gw.wait_log(r'BRKSENT.*BREAK of 300 msec has been sent \(IAC BRK of the client\)'), gw.text()[-600:])
+    _, recs, _ = request(gw.sock, 'SHOW_CONNECTIONS')
+    check('telnet mode in SHOW', any(f.get('mode') == 2 for f in recs_of(recs, 'CONN')) and
+          any(f.get('mode') == 2 for f in recs_of(recs, 'LISTENER')), str(recs))
+    rc, out = ctl('sho', 'conn', '/socket=' + gw.sock)
+    check('telnet display', rc == 0 and 'TELNET' in out and 'To line' in out, out)
+    sk.close()
+    # A client which refuses BINARY: CR NUL and CR LF become CR
+    time.sleep(0.3)
+    sk = socket.create_connection(('127.0.0.1', rport), timeout=5)
+    recv_for(sk)
+    sk.sendall(bytes([IAC, DONT, 0, IAC, WONT, 0]))
+    got = recv_for(sk)
+    check('telnet BINARY refused (an answer to our offer: no reply, RFC 1143)', got == b'', got.hex())
+    rl.got = b''
+    sk.sendall(b'a\r\x00b\r\nc\rd')
+    recv_for(sk)
+    check('telnet NVT end of line', rl.got == b'a\rb\rc\rd', rl.got.hex())
+    sk.close()
+    gw.stop(); ln.close(); rl.close()
+
+
+def t_brk():
+    gw, ln, port, rl, rport = setup('brk', raw=True)
+    def brk(*tlvs):
+        return request(gw.sock, 'SEND_BREAK', *tlvs, timeout=20)
+    csr, _, top = brk(tlv('device', BBLOCK, rl.name))
+    check('brk by device, no session', csr & 1 and top.get('relay') == 0 and top.get('brkmsec') == 300, str(top))
+    check('brk BRKSENT by the operator', gw.wait_log(r'BRKSENT.*SEND BREAK of the operator'), gw.text()[-600:])
+    csr, _, top = brk(tlv('device', BBLOCK, os.path.basename(rl.name)))
+    check('brk by the last part of the device', csr & 1 and top.get('device') == rl.name, str(top))
+    csr, _, top = brk(tlv('line', LONGWORD, 0), tlv('brkmsec', LONGWORD, 250))
+    check('brk by line number, MODBUS line, 250 -> 300', csr & 1 and top.get('brkmsec') == 300 and top.get('relay') == 0, str(top))
+    sk = socket.create_connection(('127.0.0.1', rport), timeout=5)
+    sk.sendall(b'q')
+    recv_for(sk, 0.3)
+    t0 = time.time()
+    csr, _, top = brk(tlv('device', BBLOCK, rl.name), tlv('brkmsec', LONGWORD, 100))
+    dt = time.time() - t0
+    check('brk to a RAW session', csr & 1 and top.get('relay') == 1 and top.get('brkmsec') == 100 and dt < 2.5, f'{top} {dt:.2f}s')
+    sk.sendall(b'after')
+    got = recv_for(sk, 0.5)
+    check('brk RAW session goes on', got == b'after', got)
+    for name, tl, why in (('unknown device', [tlv('device', BBLOCK, '/dev/nonesuch')], 'no serial line'),
+                          ('line out of range', [tlv('line', LONGWORD, 99)], 'no serial line 99'),
+                          ('duration too short', [tlv('line', LONGWORD, 0), tlv('brkmsec', LONGWORD, 50)], 'out of 100..5000'),
+                          ('duration too long', [tlv('line', LONGWORD, 0), tlv('brkmsec', LONGWORD, 5001)], 'out of 100..5000'),
+                          ('no line', [], 'which line'),
+                          ('a part of a name', [tlv('device', BBLOCK, os.path.basename(rl.name)[1:])], 'no serial line'),
+                          ('a path tail', [tlv('device', BBLOCK, 'pts/' + os.path.basename(rl.name))], 'no serial line'),
+                          ('bad line type', [tlv('line', BBLOCK, 'x')], 'bad LINE')):
+        csr, _, top = brk(*tl)
+        check(f'brk refused: {name}', not csr & 1 and why in top.get('reason', ''), str((csr, top)))
+    rc, out = ctl('send', 'br', '"' + rl.name + '"', '/socket=' + gw.sock)		# /dev/pts/N: the last part is all digits
+    check('mbus-ctl send break', rc == 0 and 'CTLBRKSENT' in out and '300 msec' in out and 'by its RAW/TELNET session' in out, out)
+    rc, out = ctl('send', 'break', '0', '/duration=1000', '/socket=' + gw.sock)
+    check('mbus-ctl send break by number /duration', rc == 0 and '1000 msec' in out and 'session' not in out, out)
+    rc, out = ctl('send', 'break', '/socket=' + gw.sock)
+    check('mbus-ctl send break without a line', rc != 0 and 'CTLBRKLINE' in out, out)
+    rc, out = ctl('send', 'break', 'nonesuch', '/socket=' + gw.sock)
+    check('mbus-ctl send break unknown', rc != 0 and 'no serial line' in out, out)
     sk.close()
     gw.stop(); ln.close(); rl.close()
 

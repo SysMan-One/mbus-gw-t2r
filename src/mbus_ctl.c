@@ -1,6 +1,6 @@
 #define	__MODULE__	"MBUS-CTL"
-#define	__IDENT__	"V.01-04ECO12"
-#define	__REV__		"01.04.12"
+#define	__IDENT__	"V.01-05"
+#define	__REV__		"01.05.00"
 
 /*
 **++
@@ -19,6 +19,7 @@
 **	    $ mbus-ctl SHOW GATEWAY | GW			sho gw
 **	    $ mbus-ctl RESET CONNECTIONS <id | a.b.c.d[:port]> | /ALL	reset conn 7
 **	    $ mbus-ctl RESTART GATEWAY | GW [/WAIT=<sec> | /NOWAIT]	restart gw
+**	    $ mbus-ctl SEND BREAK <device | line> [/DURATION=<msec>]	send break ttyUSB1
 **	    $ mbus-ctl HELP
 **
 **	    every command takes /SOCKET=<path> (default /var/run/mbusgw-t2r.sock, the /CONTROL= of
@@ -70,6 +71,9 @@
 **				ECONNRESET), as on -1: a send() of 0 octets left the loop spinning for ever.
 **
 **	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 - <g_trace> is volatile sig_atomic_t, as t2r_defs.h declares it now.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - SEND BREAK <device | line> [/DURATION=<msec>] (CTLBRKSENT); the mode
+**				TELNET of a listener is shown.
 **--
 */
 
@@ -125,6 +129,7 @@ static	EMSG_RECORD_DESC __t2r_msgs_desc__  = {
 #define	MBUS$K_ANSTMO_SEC	15						/* Wait for an answer (RESTART checks first)	*/
 #define	MBUS$K_CONT_DEF		"2"						/* /CONTINUOUS default, seconds			*/
 #define	MBUS$K_WAIT_DEF		"30"						/* RESTART /WAIT default, seconds		*/
+#define	MBUS$K_BRK_DEF		"300"						/* SEND BREAK /DURATION, msec: T2R$K_BRK_MSEC_DEF */
 #define	MBUS$K_TLVHDR		4						/* w_tag + w_len of a TLV			*/
 
 /*
@@ -210,11 +215,25 @@ static	CLI_PQDESC	s_restart_quals [] = {
 
 enum	{ MBUS$K_QUAL_WAIT = 1 };						/* s_restart_quals[1]			*/
 
+static	CLI_PQDESC	s_break_params [] = {
+	{ .name = {$ASCINI("LINE")},		.type = CLI$K_QSTRING,	.pn = CLI$K_P1 },
+	{ .name = {0} }
+};
+
+static	CLI_PQDESC	s_break_quals [] = {
+	{ .name = {$ASCINI("SOCKET")},		.type = CLI$K_FILE,	.pn = CLI$K_QUAL, .defval = {$ASCINI(T2R$K_CTL_SOCK)} },
+	{ .name = {$ASCINI("DURATION")},	.type = CLI$K_NUM,	.pn = CLI$K_QUAL, .defval = {$ASCINI(MBUS$K_BRK_DEF)} },
+	{ .name = {0} }
+};
+
+enum	{ MBUS$K_QUAL_DURATION = 1 };						/* s_break_quals[1]			*/
+
 static	int	s_act_show_conn (CLI_CTX *a_ctx, void *a_arg);
 static	int	s_act_show_lines (CLI_CTX *a_ctx, void *a_arg);
 static	int	s_act_show_gw (CLI_CTX *a_ctx, void *a_arg);
 static	int	s_act_reset_conn (CLI_CTX *a_ctx, void *a_arg);
 static	int	s_act_restart_gw (CLI_CTX *a_ctx, void *a_arg);
+static	int	s_act_send_break (CLI_CTX *a_ctx, void *a_arg);
 
 static	CLI_VERB	s_show_verbs [] = {
 	{ .name = {$ASCINI("CONNECTIONS")},	.quals = s_show_quals,	.act_rtn = s_act_show_conn },
@@ -236,10 +255,16 @@ static	CLI_VERB	s_restart_verbs [] = {
 	{ .name = {0} }
 };
 
+static	CLI_VERB	s_send_verbs [] = {
+	{ .name = {$ASCINI("BREAK")},		.params = s_break_params, .quals = s_break_quals, .act_rtn = s_act_send_break },
+	{ .name = {0} }
+};
+
 static	CLI_VERB	s_verbs [] = {
 	{ .name = {$ASCINI("SHOW")},		.next = s_show_verbs },
 	{ .name = {$ASCINI("RESET")},		.next = s_reset_verbs },
 	{ .name = {$ASCINI("RESTART")},		.next = s_restart_verbs },
+	{ .name = {$ASCINI("SEND")},		.next = s_send_verbs },
 	{ .name = {0} }
 };
 
@@ -255,10 +280,12 @@ static const char	s_usage[] =
 	"      mbus-ctl RESET CONNECTIONS <id | a.b.c.d | a.b.c.d:port>   drop TCP client(s)\n"
 	"      mbus-ctl RESET CONNECTIONS /ALL                      drop all TCP clients\n"
 	"      mbus-ctl RESTART GATEWAY  [/WAIT=<sec> | /NOWAIT]     check the settings, restart the gateway\n"
+	"      mbus-ctl SEND BREAK <device | line> [/DURATION=<msec>]   a BREAK to a serial line (default "
+	MBUS$K_BRK_DEF " msec)\n"
 	"      mbus-ctl HELP\n"
 	"\n"
 	"  Every command takes /SOCKET=<path>, default " T2R$K_CTL_SOCK " (/CONTROL= of the gateway).\n"
-	"  The words may be shortened: sho conn /cont, sho gw, reset conn 7, restart gw. --socket=<path> is\n"
+	"  The words may be shortened: sho conn /cont, sho gw, reset conn 7, restart gw, send br 0. --socket=<path> is\n"
 	"  the same as /SOCKET=<path>. /CONTINUOUS redraws the display every <sec> seconds (default "
 	MBUS$K_CONT_DEF ")\n"
 	"  until Ctrl-C and waits for the gateway if it is not there.\n"
@@ -714,14 +741,16 @@ uint64_t	l_st = s_num(a_ans, a_rec, T2R$K_CTL_TAG_STATE);
  *	a_ans, a_rec:	The answer and a record of it
  *
  *   RETURNS:
- *	"RAW" or "MODBUS"
+ *	"RAW", "TELNET" or "MODBUS"
  */
 static const char *	s_mode (
 		MBUS$_ANS	*a_ans,
 	const	MBUS$_REC	*a_rec
 		)
 {
-	return	(s_num(a_ans, a_rec, T2R$K_CTL_TAG_MODE) == T2R$K_CTL_MODE_RAW) ? "RAW" : "MODBUS";
+uint64_t	l_mode = s_num(a_ans, a_rec, T2R$K_CTL_TAG_MODE);
+
+	return	(l_mode == T2R$K_CTL_MODE_RAW) ? "RAW" : (l_mode == T2R$K_CTL_MODE_TELNET) ? "TELNET" : "MODBUS";
 }
 
 
@@ -812,7 +841,7 @@ const MBUS$_REC	*l_rec, *l_conn;
 			continue;
 
 		l_lsn = s_num(a_ans, l_rec, T2R$K_CTL_TAG_LSN);
-		l_raw = (s_num(a_ans, l_rec, T2R$K_CTL_TAG_MODE) == T2R$K_CTL_MODE_RAW);
+		l_raw = (s_num(a_ans, l_rec, T2R$K_CTL_TAG_MODE) != T2R$K_CTL_MODE_MODBUS);	/* RAW, TELNET: octets of the line */
 
 		printf("\nListener #%" PRIu64 "  %s  %s -> %s  %s, %" PRIu64 " of %" PRIu64 " connection(s), accepted %" PRIu64
 			", rejected %" PRIu64 "\n",
@@ -1264,6 +1293,76 @@ const MBUS$_REC	*l_rec;
 
 		fflush(stdout);							/* The table first, then the message */
 		$PUTMSG_FAO(T2R$__CTLRESETN, (unsigned) s_num(&l_ans, &s_whole, T2R$K_CTL_TAG_COUNT));
+		}
+
+	s_ans_free(&l_ans);
+
+	return	l_rc;
+}
+
+
+
+/*
+ *   DESCRIPTION: SEND BREAK <device | line> [/DURATION=<msec>] - a BREAK to a serial line: a console of
+ *	a router or of a VAX behind a RAW listener. The line is its device name - the last part of it
+ *	("ttyUSB1": a word with "/" is a qualifier here), the whole one in quotes - or its number in
+ *	SHOW LINES (all digits).
+ *
+ *   INPUTS:
+ *	a_ctx:		The parsed command line
+ *	a_arg:		Unused
+ *
+ *   RETURNS:
+ *	condition code
+ */
+static int	s_act_send_break (
+		CLI_CTX		*a_ctx,
+		void		*a_arg
+		)
+{
+int	l_rc;
+ASC	l_val = {0};
+ASC	l_path;
+uint32_t	l_l;
+uint64_t	l_relay;
+char	l_line[ASC$K_SZ + 1], l_dev[128];
+MBUS$_REQ	l_req;
+MBUS$_ANS	l_ans;
+
+	s_get_socket(a_ctx, &s_break_quals[MBUS$K_QUAL_SOCKET], &l_path);
+
+	if ( !(1 & __cli$get_value(a_ctx, &s_break_params[0], &l_val)) || !$ASCLEN(&l_val) )
+		return	$PUTMSG_FAO(T2R$__CTLBRKLINE);
+
+	if ( ($ASCLEN(&l_val) >= 2) && ($ASCPTR(&l_val)[0] == '"') && ($ASCPTR(&l_val)[$ASCLEN(&l_val) - 1] == '"') )
+		snprintf(l_line, sizeof(l_line), "%.*s", $ASCLEN(&l_val) - 2, $ASCPTR(&l_val) + 1);	/* "/dev/ttyUSB1" */
+	else	snprintf(l_line, sizeof(l_line), "%.*s", $ASC(&l_val));
+
+	if ( !*l_line )
+		return	$PUTMSG_FAO(T2R$__CTLBRKLINE);
+
+	s_req_init(&l_req, T2R$K_CTL_CMD_SEND_BREAK);
+
+	if ( strspn(l_line, "0123456789") == strlen(l_line) )			/* A line number */
+		{
+		if ( strlen(l_line) > 3 )						/* T2R$K_MAX_SERIALS: no wrap of a long one */
+			return	$PUTMSG_FAO(T2R$__CTLBRKLINE);
+
+		l_l = (uint32_t) strtoul(l_line, NULL, 10);
+		__tlv$put(&l_req.pdu, sizeof(MBUS$_REQ), T2R$K_CTL_TAG_LINE, TAG$K_LONGWORD, &l_l, sizeof(l_l));
+		}
+	else	__tlv$put(&l_req.pdu, sizeof(MBUS$_REQ), T2R$K_CTL_TAG_DEVICE, TAG$K_BBLOCK, l_line, (unsigned) strlen(l_line));
+
+	l_l = (uint32_t) s_get_num(a_ctx, &s_break_quals[MBUS$K_QUAL_DURATION]);
+	__tlv$put(&l_req.pdu, sizeof(MBUS$_REQ), T2R$K_CTL_TAG_BRKMSEC, TAG$K_LONGWORD, &l_l, sizeof(l_l));
+
+	if ( (1 & (l_rc = s_request(&l_path, &l_req, 0, &l_ans))) )
+		{
+		s_str(&l_ans, &s_whole, T2R$K_CTL_TAG_DEVICE, l_dev, sizeof(l_dev));
+		l_relay = s_num(&l_ans, &s_whole, T2R$K_CTL_TAG_RELAY);
+
+		$PUTMSG_FAO(T2R$__CTLBRKSENT, (unsigned) s_num(&l_ans, &s_whole, T2R$K_CTL_TAG_BRKMSEC), (unsigned) strlen(l_dev), l_dev,
+			l_relay ? " (by its RAW/TELNET session)" : "");
 		}
 
 	s_ans_free(&l_ans);

@@ -29,7 +29,7 @@ A easy-to-use TCP-to-RTU gateway for MODBUS protocol is supposed to be used as a
  - a programming skill esspecialy for I/O on  RS323 and RS-485 ports
  - basic checking of work of MODBUS-capable devices
  - build two-directionional gateways for TCP-to-RTU and RTU-to-TCP (not implemented yet)
- - transparently pass serial I/O over TCP (available: the RAW listener mode)
+ - transparently pass serial I/O over TCP (available: the RAW listener mode), and a console server for Cisco or VAX consoles with BREAK (the TELNET mode)
 
 ###	Main features & advantages
   - serves multiple MODBUS-capable devices on single RS-485 line
@@ -254,7 +254,7 @@ documentation in `/usr/share/doc/mbusgw-t2r/`, and installs the systemd unit
 `mbusgw-t2r.service`, which is installed **disabled** - tune the settings first:
 
 ```
-$ sudo apt install ./mbusgw-t2r_1.4.13-1_arm64.deb
+$ sudo apt install ./mbusgw-t2r_1.5.0-1_arm64.deb
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -284,7 +284,7 @@ attached to the releases made after this text was written: `x86_64`, `aarch64`, 
 `%config(noreplace)`, the unit is installed disabled:
 
 ```
-$ sudo dnf install ./mbusgw-t2r-1.4.13-1.x86_64.rpm
+$ sudo dnf install ./mbusgw-t2r-1.5.0-1.x86_64.rpm
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -303,8 +303,8 @@ OpenWrt 24.10 and an `.apk` for OpenWrt 25.12. Your board's package architecture
 package has no dependencies, the router needs no network for the install:
 
 ```
-# opkg install ./mbusgw-t2r_1.4.13-*_mipsel_24kc.ipk			# OpenWrt 24.10
-# apk add --allow-untrusted ./mbusgw-t2r_1.4.13-*_mipsel_24kc.apk	# OpenWrt 25.12
+# opkg install ./mbusgw-t2r_1.5.0-*_mipsel_24kc.ipk			# OpenWrt 24.10
+# apk add --allow-untrusted ./mbusgw-t2r_1.5.0-*_mipsel_24kc.apk	# OpenWrt 25.12
 ```
 
 The package puts the gateway to `/usr/sbin/mbusgw-t2r`, the configuration to `/etc/mbusgw-t2r/`
@@ -415,8 +415,8 @@ The `listeners` section --- one record per TCP port:
 | `target` | yes | The serial device (from the `serials` section) to forward the requests to | `"/dev/ttyUSB0"` |
 | `connlm` | no | How many TCP clients may be connected to this port **at the same time**; one more is disconnected at once (`%T2R-W-CONNLIMIT`) | 1..512, default 32 |
 | `idletmo` | no | A client which sends nothing for this many **seconds** is disconnected (`%T2R-W-IDLETMO`); a client which polls rarely just reconnects | 1..86400, default 60 |
-| `mode` | no | `"MODBUS"` --- the MODBUS TCP to RTU gateway; `"RAW"` --- a transparent octet stream (see *RAW (transparent) mode* below). Not case-sensitive; any other value is an error | `"MODBUS"` (default), `"RAW"` |
-| `takeover` | no | **RAW only.** `1`: a new client kicks the current one out (`%T2R-W-RAWKICK`); `0`: a new client is rejected while one is connected (`%T2R-W-RAWBUSY`). In the MODBUS mode the key is an error | 0..1, default 1 |
+| `mode` | no | `"MODBUS"` --- the MODBUS TCP to RTU gateway; `"RAW"` --- a transparent octet stream (see *RAW (transparent) mode* below); `"TELNET"` --- RAW inside the Telnet protocol, for `telnet` to a console, with BREAK (see *TELNET mode* below). Not case-sensitive; any other value is an error | `"MODBUS"` (default), `"RAW"`, `"TELNET"` |
+| `takeover` | no | **RAW and TELNET only.** `1`: a new client kicks the current one out (`%T2R-W-RAWKICK`); `0`: a new client is rejected while one is connected (`%T2R-W-RAWBUSY`). In the MODBUS mode the key is an error | 0..1, default 1 |
 | `iotmo` | no | Reserved, not used yet | |
 
 An out of range `connlm`/`idletmo` is a warning (`%CFG-W-RANGE`): the default is taken. Since V.01-03 the whole settings file is
@@ -430,7 +430,7 @@ is not a `device` of `serials` refuses the file. The shipped sample `modbus-t2r_
 listeners of `/dev/ttyS1` and `/dev/ttyS0` commented out for this reason. The messages are
 explained in the User Guide, 7.2; the full list of the `CFG` messages is in the yaLIBCFG manual (Appendix A).
 Since V.01-04 a bad value of a setting which has a default (`chars` part by part, `flow`, `iotmo`, `lategd`, `connlm`, `idletmo`, ...) is only a warning (`%CFG-W-...`, `%T2R-W-CFGDEFAULTS`): the gateway starts with the default, so watch for these lines in the log and run `/check` after editing the file. A setting with no sensible default (`device`, `bind`, `target`, `mode`, an unknown or a missing required setting, a duplicate) still refuses the file.
-In the RAW mode `connlm` may only be 1 and the default `idletmo` is 86400 (not 60).
+In the RAW and TELNET modes `connlm` may only be 1 and the default `idletmo` is 86400 (not 60).
 Every simultaneous client takes one thread: with many clients mind the `TasksMax` limit of the
 systemd unit (see *Troubleshooting*, `SESSFAIL`, in the User Guide).
 
@@ -474,7 +474,39 @@ serial device (`mbpoll -m rtu`, `minicom`, `pyserial`) works with the remote lin
 port. The speed is still taken from the `serials` record of the gateway. Tested: 1 MiB each way in
 blocks with CRC32 (no loss), four ports at once with `mbpoll`, 115200.
 
-Since X.00-14 the serial input is binary-clean in **both** modes (no CR/NL translation, no 8th bit
+A BREAK is a state of the line, not an octet: a RAW stream cannot carry it. Use a TELNET listener or
+`mbus-ctl SEND BREAK` (below) for a device which needs one.
+
+##### TELNET mode (consoles of Cisco, VAX and other equipment)
+With `mode = "TELNET"` the listener is a RAW one inside the Telnet protocol (RFC 854): every RAW rule
+above holds, the gateway offers ECHO (the device echoes), SGA and BINARY, `0xFF` is doubled both
+ways, and an `IAC BRK` of the client (`Ctrl-]` then `send brk` in `telnet`) becomes a BREAK of the
+line (300 ms, `%T2R-I-BRKSENT`) after the data typed before it has left the line. This turns a
+machine with a few USB adapters into a console server: the console port of a Cisco router or switch,
+the console of a VAX or an Alpha (OPA0:), of any server or modem goes to a listener of its own and
+is opened from anywhere in the network by `telnet gateway 4001`, BREAK included (the Cisco password
+recovery, a halt of a VAX from its console when its Halt/Break enable switch allows it). One gateway
+serves up to 128 serial ports, there can be any number of gateways. A console usually wants
+`chars = "9600, 8, N, 1"` and `flow = "NONE"`.
+
+```
+listeners = (
+	{bind = "TCP:0.0.0.0:4001"; mode = "TELNET"; target = "/dev/ttyUSB1";}
+);
+serials = (
+	{device = "/dev/ttyUSB1"; chars = "9600, 8, N, 1"; flow = "NONE";}
+);
+```
+
+ - The adapter must support BREAK (FTDI, CP210x, PL2303 do): a driver which does not (a pty) does
+   nothing and the kernel tells no error, `BRKSENT` is logged anyway.
+ - The output queued before the BREAK must leave the line in 2 s: a line held by CTS or an XOFF gets
+   no BREAK (`%T2R-W-BRKNODRAIN`).
+ - A "COM over TCP" program or `nc` does not speak Telnet: give it a RAW listener.
+ - The Telnet framing and the order of the data around a BREAK are tested on a pty; real Cisco and
+   VAX consoles have not been tried with the gateway.
+
+Since X.00-14 the serial input is binary-clean in **all** modes (no CR/NL translation, no 8th bit
 stripping): before, an octet 0x0D could arrive as 0x0A on a port with the default settings.
 
 ### 	Monitoring and control: mbus-ctl
@@ -493,11 +525,12 @@ group of the gateway (so `sudo mbus-ctl ...` for a gateway run by the system).
 | `mbus-ctl RESET CONNECTIONS <id \| a.b.c.d \| a.b.c.d:port>` | Disconnect TCP client(s); the id is the `Id` column of SHOW CONNECTIONS |
 | `mbus-ctl RESET CONNECTIONS /ALL` | Disconnect all the TCP clients |
 | `mbus-ctl RESTART GATEWAY [/WAIT=<sec> \| /NOWAIT]` | Check the settings file, then restart the gateway (it re-reads the settings, opens the listeners and the lines anew) |
+| `mbus-ctl SEND BREAK <device \| line> [/DURATION=<msec>]` | A BREAK to a serial line, 300 ms by default (100..5000, rounded up to 100 ms): the last part of the device name (`ttyUSB1`; a full one in double quotes - a word starting with `/` is a qualifier) or the line number of SHOW LINES. A RAW/TELNET session of the line sends it between its portions and goes on; a MODBUS exchange holding the line is waited for up to 3 s |
 | `mbus-ctl HELP` | The list of the commands |
 
 Every command takes `/SOCKET=<path>` (or `--socket=<path>`) for a gateway with another `/CONTROL=`.
 The words may be shortened: `sho conn /cont`, `sho gw`, `sho ser`, `reset conn 7`,
-`restart gw`. `/CONTINUOUS` redraws the screen every 2 seconds (or `<sec>`) until `Ctrl-C`, and it
+`restart gw`, `send br 0`. `/CONTINUOUS` redraws the screen every 2 seconds (or `<sec>`) until `Ctrl-C`, and it
 waits for the gateway while it is not there (a restart).
 
 ```
@@ -538,7 +571,8 @@ HEADER  = magic[8] "MBUSCTL"  u_len  u_csr  u_seq          20 octets, numbers in
 TLV     = [type:4 | tag:12]   len    value                 WORD/LONGWORD/QWORD numbers, BBLOCK texts
 
 request:  u_csr = the command: 1 SHOW GATEWAY, 2 SHOW LINES, 3 SHOW CONNECTIONS,
-                  4 RESET CONNECTIONS (ALL | ID | ADDR [PORT]), 5 RESTART GATEWAY
+                  4 RESET CONNECTIONS (ALL | ID | ADDR [PORT]), 5 RESTART GATEWAY,
+                  6 SEND BREAK (DEVICE | LINE [BRKMSEC]; the answer: DEVICE BRKMSEC RELAY)
 answer:   u_csr = the status (the low bit set - success), the same u_seq, the records:
           REC=LISTENER LSN ADDR PORT MODE TARGET STATE CONNLM IDLETMO SESSIONS ACCEPTED REJECTED
           REC=CONN     ID SD LSN MODE ADDR PORT SINCE RESET NREQ NANS NERR NRX NTX
@@ -550,7 +584,7 @@ client; `tests/ctl_test.py` talks to the gateway from Python with `struct` - a s
 another client.
 
 The requests: `SHOW GATEWAY`, `SHOW LINES`, `SHOW CONNECTIONS`, `RESET CONNECTIONS <id|addr|addr:port|ALL>`,
-`RESTART GATEWAY`, `HELP` (full words, any case). Several gateways on one host: give each its own
+`RESTART GATEWAY`, `SEND BREAK <device|line>`, `HELP` (full words, any case). Several gateways on one host: give each its own
 `/CONTROL=<path>`; a second gateway on a busy path works without the control channel
 (`%T2R-W-CTLBUSY`) and never takes the socket of the first one.
 

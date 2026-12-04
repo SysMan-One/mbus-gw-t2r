@@ -50,6 +50,7 @@
 **	    SHOW_CONNECTIONS		-		REC=LISTENER ..., REC=CONN ...
 **	    RESET_CONNECTIONS		ALL | ID | ADDR [PORT]	REC=RESET ..., COUNT
 **	    RESTART_GATEWAY		-		REC=CHECK ...
+**	    SEND_BREAK			DEVICE | LINE [BRKMSEC]	DEVICE BRKMSEC RELAY	a BREAK has been sent to the line
 **
 **  AUTHORS: StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
 **
@@ -61,6 +62,9 @@
 **
 **	07-NOV-2026	CLD	V.01-01 / REV: 01.01.00 - Initial revision: the control channel speaks AVProto TLV,
 **				the text protocol is gone.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - SEND_BREAK (DEVICE or LINE, BRKMSEC; the answer BRKMSEC,
+**				RELAY), the MODE value TELNET.
 **
 **--
 */
@@ -88,6 +92,7 @@ enum	{
 	T2R$K_CTL_CMD_SHOW_CONNECTIONS,
 	T2R$K_CTL_CMD_RESET_CONNECTIONS,
 	T2R$K_CTL_CMD_RESTART_GATEWAY,
+	T2R$K_CTL_CMD_SEND_BREAK,
 
 	T2R$K_CTL_CMD_MAX						/* EOL marker, must be last!			*/
 };
@@ -113,7 +118,8 @@ enum	{
  */
 enum	{
 	T2R$K_CTL_MODE_MODBUS = 0,
-	T2R$K_CTL_MODE_RAW
+	T2R$K_CTL_MODE_RAW,
+	T2R$K_CTL_MODE_TELNET
 };
 
 enum	{
@@ -184,6 +190,9 @@ enum	{
 	T2R$K_CTL_TAG_NERR,		/* (Q) CONN: MODBUS errors				*/
 	T2R$K_CTL_TAG_NRX,		/* (Q) CONN: octets from the client (to the line in RAW)	*/
 	T2R$K_CTL_TAG_NTX,		/* (Q) CONN: octets to the client (from the line in RAW)	*/
+
+	T2R$K_CTL_TAG_BRKMSEC = 80,	/* (L) SEND BREAK: the duration, msec (a request, the answer)	*/
+	T2R$K_CTL_TAG_RELAY,		/* (W) SEND BREAK: 1 - sent by the RAW/TELNET session of the line	*/
 
 	T2R$K_CTL_TAG_MAX		/* EOL marker, must be last! (< 4096)			*/
 };

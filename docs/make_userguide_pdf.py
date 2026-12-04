@@ -109,6 +109,7 @@
 #	02-DEC-2026	CLD	V.01-04ECO13: DEVABSENT, TGTOPNERR, DEVOPNERR errno 13 - an unusable serial port stops its TCP port.
 #	03-DEC-2026	CLD	V.01-04ECO13: the version on the cover and the package names 1.4.13.
 #	03-DEC-2026	RRL	V.01-04ECO14: DEVOPNERR errno 13 - an adapter back at run time without the rights is told once.
+#	04-DEC-2026	CLD	V.01-05: 3.4 the TELNET mode (consoles, BREAK), mbus-ctl SEND BREAK, the codes BRKSENT, BRKNODRAIN, BRKTMO, BRKLATE, CTLBRKSENT, CTLBRKLINE; the version on the cover and the package names 1.5.0.
 #--
 import sys
 
@@ -139,7 +140,7 @@ pdfmetrics.registerFont(TTFont('MonoB',   FDIR + 'DejaVuSansMono-Bold.ttf'))
 PAGE_W, PAGE_H = A4
 LM, RM, TM, BM = 25*mm, 22*mm, 22*mm, 22*mm
 
-VERSION   = 'V.01-04ECO13'
+VERSION   = 'V.01-05'
 PUBDATE_EN = 'December 2026'
 PUBDATE_RU = 'Декабрь 2026'
 ORG       = 'NaPi World & StarLet Squad collaboration'
@@ -747,9 +748,9 @@ def s_pack_en ():
 			('idletmo', 'no', 'A client which sends nothing for this many seconds is disconnected (IDLETMO). '
 				'Default 60, range 1..86400.'),
 			('mode', 'no', 'What the listener does: "MODBUS" (the default) is the MODBUS TCP to RTU gateway, '
-				'"RAW" is a transparent stream of octets (see 3.3). Capital or small letters do not matter; '
-				'any other word is an error.'),
-			('takeover', 'no', 'RAW only. 1 (the default): a new client kicks the current client out (RAWKICK). '
+				'"RAW" is a transparent stream of octets (see 3.3), "TELNET" is the same for the telnet program, '
+				'with BREAK (see 3.4). Capital or small letters do not matter; any other word is an error.'),
+			('takeover', 'no', 'Only for RAW and TELNET. 1 (the default): a new client kicks the current client out (RAWKICK). '
 				'0: a new client is rejected while another one is connected (RAWBUSY). In the MODBUS mode '
 				'this key is an error.'),
 			('iotmo', 'no', 'Reserved, not used yet.'),
@@ -757,8 +758,8 @@ def s_pack_en ():
 		 P('Port <b>502</b> is the standard MODBUS TCP port, but on Linux the ports below 1024 '
 		   'need the root privileges. If you do not want to run as root, take e.g. '
 		   '<font face="Mono">5502</font> and point your client there. Several MODBUS listeners may '
-		   'share one target: the gateway serializes their requests. In the RAW mode two defaults are '
-		   'different: connlm may only be 1, and idletmo is 86400 (not 60). A RAW listener needs its serial '
+		   'share one target: the gateway serializes their requests. In the RAW and TELNET modes two defaults are '
+		   'different: connlm may only be 1, and idletmo is 86400 (not 60). A RAW or TELNET listener needs its serial '
 		   'port for itself.'),
 		 H2('3.3.  The RAW (Transparent) Mode'),
 		 P('In the MODBUS mode the gateway understands MODBUS. In the RAW mode it does <b>not</b>. It just '
@@ -802,7 +803,49 @@ def s_pack_en ():
 		   'program which wants a serial device (mbpoll -m rtu, minicom, pyserial) works with the remote line '
 		   'as with a local port. The speed is still taken from the serials record of the gateway. Tested: '
 		   '1 MiB each way in blocks with CRC32 (no loss), four ports at once with mbpoll, 115200.'),
-		 P('A note for both modes: the serial input is "binary-clean" since X.00-14. The port does not change '
+		 P('<b>BREAK.</b> A BREAK is not an octet, it is a state of the line, so a RAW stream of octets cannot '
+		   'carry it. If your device needs a BREAK, there are two ways: a listener in the TELNET mode (3.4), '
+		   'or the command <font face="Mono">mbus-ctl send break</font> (4.3). The second one works for a RAW '
+		   'listener and for a MODBUS port too.'),
+		 H2('3.4.  The TELNET Mode: Consoles of Cisco, VAX and Other Equipment'),
+		 P('The TELNET mode is the RAW mode for the <font face="Mono">telnet</font> program. All the RAW rules (3.3) '
+		   'hold here too: one client, the takeover, the port is for this listener only, the speed comes from '
+		   'serials, a day of silence. The differences:'),
+		 P('&bull; The gateway talks to the client in the Telnet protocol. It offers the "one character at a time" '
+		   'mode and binary data by itself. The device does the echo, not telnet.'),
+		 P('&bull; <b>BREAK.</b> In telnet press <font face="Mono">Ctrl+]</font>, then type '
+		   '<font face="Mono">send brk</font>. The gateway first sends to the line everything you typed before it, '
+		   'then holds a BREAK for 300 ms. The log shows BRKSENT.'),
+		 P('&bull; The octet 0xFF goes through both ways without a loss.'),
+		 P('&bull; A plain "COM over TCP" program does not need this mode. It does not speak Telnet: use RAW for it.'),
+		 P('This way a machine with several USB adapters becomes a console server. The console port of a Cisco '
+		   'router or switch, the console of a VAX or an Alpha (OPA0:), the console of any server or modem goes '
+		   'to a listener of its own. The administrator opens it from anywhere in the network:'),
+		 C('listeners = (\n'
+		   '    { bind = "TCP:0.0.0.0:4001"; mode = "TELNET"; target = "/dev/ttyUSB1"; },\n'
+		   '    { bind = "TCP:0.0.0.0:4002"; mode = "TELNET"; target = "/dev/ttyUSB2"; }\n'
+		   ');\n'
+		   'serials = (\n'
+		   '    { device = "/dev/ttyUSB1"; chars = "9600, 8, N, 1"; flow = "NONE"; },\n'
+		   '    { device = "/dev/ttyUSB2"; chars = "9600, 8, N, 1"; flow = "NONE"; }\n'
+		   ');'),
+		 C('$ telnet gateway 4001'),
+		 P('One gateway serves up to 128 serial ports, and there can be any number of gateways in the network. '
+		   'The number of consoles is limited only by the number of adapters. A console usually wants '
+		   '<font face="Mono">chars = "9600, 8, N, 1"</font> and <font face="Mono">flow = "NONE"</font>.'),
+		 P('What to know about the BREAK:'),
+		 P('&bull; <b>The adapter must be able to send a BREAK.</b> FTDI, CP210x and PL2303 can. If the driver cannot '
+		   '(a pseudo terminal cannot, a cheap adapter may not), the kernel does nothing and tells no error. '
+		   'The log still shows BRKSENT. Check your adapter on the bench before you go to the site.'),
+		 P('&bull; <b>The line must be free.</b> If the device holds CTS off or has sent an XOFF, the data does not '
+		   'leave. Then the gateway waits 2 seconds and does not send the BREAK (BRKNODRAIN).'),
+		 P('&bull; <b>VAX.</b> A BREAK halts a VAX only if the console allows it (the Halt/Break enable switch). '
+		   'Otherwise the BREAK does nothing.'),
+		 P('&bull; <b>Cisco.</b> The password recovery needs a BREAK in the first seconds of the boot. Connect in '
+		   'advance and send <font face="Mono">send brk</font> as soon as the boot messages appear.'),
+		 P('The consoles of Cisco and VAX have not been tried with the gateway. The Telnet protocol and the '
+		   'order of the data around a BREAK have been tested on a pseudo terminal.'),
+		 P('A note for all the modes: the serial input is "binary-clean" since X.00-14. The port does not change '
 		   'CR into LF and does not cut the 8th bit any more. Before, an octet 0x0D could arrive as 0x0A on a '
 		   'port with the default settings.')],
 		# --- Chapter 4 ---
@@ -843,8 +886,8 @@ def s_pack_en ():
 		   '<font face="Mono">/etc/openwrt_release</font>): <font face="Mono">.ipk</font> for OpenWrt '
 		   '24.10, <font face="Mono">.apk</font> for OpenWrt 25.12. The package needs nothing else, the '
 		   'router needs no network:'),
-		 C('# opkg install ./mbusgw-t2r_1.4.13-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.13-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.5.0-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.5.0-*_mipsel_24kc.apk'),
 		 P('The files are at other places than on Debian: the program is '
 		   '<font face="Mono">/usr/sbin/mbusgw-t2r</font>, the settings file is '
 		   '<font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. The service is switched '
@@ -873,9 +916,11 @@ def s_pack_en ():
 			('reset connection 10.0.0.7', 'Disconnect all the clients from this address (10.0.0.7:44770 --- just one).'),
 			('reset connection /all', 'Disconnect all the clients.'),
 			('restart gateway', 'Check the settings file and restart the gateway with it.'),
+			('send break ttyUSB1', 'Send a BREAK to the line /dev/ttyUSB1 (300 ms; /duration=1000 --- 1 second, 100 to 5000).'),
+			('send break 0', 'The same for the line number 0 of show lines.'),
 		 ], [58*mm, 105*mm], a_mono_cols=(0,)),
 		 P('You may shorten the words: <font face="Mono">sho conn /cont</font>, <font face="Mono">sho gw</font>, '
-		   '<font face="Mono">reset conn 7</font>, <font face="Mono">restart gw</font>. SERIALS is the same as LINES, '
+		   '<font face="Mono">reset conn 7</font>, <font face="Mono">restart gw</font>, <font face="Mono">send br 0</font>. SERIALS is the same as LINES, '
 		   'GW is the same as GATEWAY. Only <font face="Mono">res</font> is too short: it can be RESET or RESTART.'),
 		 C('$ sudo mbus-ctl sho conn\n'
 		   'Connections of the MODBUS gateway at 07-NOV-2026 00:07:44\n\n'
@@ -886,6 +931,14 @@ def s_pack_en ():
 		   'Total: 2 connection(s)'),
 		 P('Id is the number of the connection for reset. Sd is the number in [#8] of the log lines of this client. '
 		   'Errors are the answers with a MODBUS exception plus the requests which broke the connection.'),
+		 P('<b>send break</b> sends a BREAK to a serial line. A console behind a RAW listener needs it: its client '
+		   'cannot send a BREAK (see 3.3, 3.4). Give the line by the last part of the device name '
+		   '(<font face="Mono">ttyUSB1</font>) or by its number in show lines. Put a full name in double quotes '
+		   '(<font face="Mono">"/dev/ttyUSB1"</font>): mbus-ctl takes a word which starts with / for an option. '
+		   'If a client is connected to the line, its session sends the BREAK: first the data of the client, then '
+		   'the BREAK, then the session goes on. If a MODBUS exchange holds the line, the gateway waits for it up '
+		   'to 3 seconds. The answer: <font face="Mono">%T2R-S-CTLBRKSENT, A BREAK of 300 msec has been sent to '
+		   '&lt;/dev/ttyUSB1&gt;</font>. The duration is rounded up to 100 ms.'),
 		 P('<b>restart gateway</b> first checks the settings file in a separate process '
 		   '(<font face="Mono">mbusgw-t2r /settings=&lt;file&gt; /check</font>). If the file has an error (a warning is not an error), nothing is '
 		   'restarted: you see the error line and the gateway works on with the old settings. If the file is good, the '
@@ -986,6 +1039,11 @@ def s_pack_en ():
 				'polls rarely --- it reconnects; to keep the connection, raise idletmo.'),
 			('%T2R-W-RAWBUSY, ...', 'A client is already connected to the RAW port and takeover = 0. Normal: '
 				'disconnect the first client, or set takeover = 1.'),
+			('BRKSENT in the log, but the console does not react to the BREAK', 'The adapter cannot send a BREAK '
+				'(the kernel tells nothing); on a VAX the halt by BREAK is off by its switch. Take an FTDI, CP210x '
+				'or PL2303 adapter; on a VAX turn Halt/Break enable on (3.4).'),
+			('A client shows strange characters like \u00ff\u00fb right after the connect', 'The client is not telnet but a '
+				'"COM over TCP" program or nc connected to a TELNET listener. Such programs need mode = "RAW".'),
 			('%T2R-E-TXDRAINTMO, ...', 'The USB adapter took the request but did not send it out; the '
 				'request gets exception 4. The adapter or its USB link hangs: dmesg | tail; replug the '
 				'adapter or reboot the board. Since X.00-13ECO01 the line is not blocked by it.'),
@@ -1119,6 +1177,12 @@ def s_pack_en ():
 			('CTLNOBACK', 'W', 'The gateway has not answered after the restart in time; read its log.'),
 			('CTLRESETN', 'S', 'mbus-ctl reset connection has disconnected this many clients.'),
 			('CTLBADSEL', 'E', 'mbus-ctl reset connection needs a connection: an Id from sho conn, a.b.c.d, a.b.c.d:port or /all.'),
+			('BRKSENT', 'I', 'A BREAK has been sent to the line; its duration and who asked: IAC BRK of the client (the client of a TELNET listener) or SEND BREAK of the operator (mbus-ctl send break). If the device has not noticed it, check that the adapter can send a BREAK (3.4).'),
+			('BRKNODRAIN', 'W', 'No BREAK: the data has not left the line in 2 seconds. The device holds CTS off or has sent an XOFF. Check the cable and flow.'),
+			('BRKTMO', 'W', 'mbus-ctl send break: the session on the line has not taken the BREAK in time. Repeat the command.'),
+			('BRKLATE', 'W', 'mbus-ctl send break: the session has taken the BREAK but has not finished it in 11 seconds. Look for BRKSENT or BRKNODRAIN in the log.'),
+			('CTLBRKSENT', 'S', 'mbus-ctl send break: the BREAK has been sent; (by its RAW/TELNET session) --- the session of the client on this line has sent it.'),
+			('CTLBRKLINE', 'E', 'mbus-ctl send break without a line. Give the device (ttyUSB1) or the number from show lines.'),
 			('CTLSELCOL', 'E', 'The connection of mbus-ctl reset connection is not an Id (1 to 4294967295), a.b.c.d (no leading zeros) or a.b.c.d:port (1 to 65535, no sign, no blanks); the column shows where it goes wrong.'),
 			('CTLCUT', 'W', 'The answer did not fit into 64 KB (many hundreds of clients): the table is not full.'),
 		 ], [26*mm, 10*mm, 127*mm], a_mono_cols=(0,)),
@@ -1409,9 +1473,9 @@ def s_pack_ru ():
 			('idletmo', 'нет', 'Клиент, который ничего не присылает столько секунд, отключается (IDLETMO). '
 				'По умолчанию 60, диапазон 1..86400.'),
 			('mode', 'нет', 'Что делает слушатель: "MODBUS" (по умолчанию) — шлюз MODBUS TCP в RTU, "RAW" — '
-				'прозрачный поток октетов (см. 3.3). Заглавные или строчные буквы — не важно; любое другое '
-				'слово — ошибка.'),
-			('takeover', 'нет', 'Только для RAW. 1 (по умолчанию): новый клиент вытесняет текущего (RAWKICK). '
+				'прозрачный поток октетов (см. 3.3), "TELNET" — то же для программы telnet, с передачей BREAK '
+				'(см. 3.4). Заглавные или строчные буквы — не важно; любое другое слово — ошибка.'),
+			('takeover', 'нет', 'Только для RAW и TELNET. 1 (по умолчанию): новый клиент вытесняет текущего (RAWKICK). '
 				'0: пока подключён другой клиент, новый отклоняется (RAWBUSY). В режиме MODBUS этот ключ — '
 				'ошибка.'),
 			('iotmo', 'нет', 'Зарезервирован, пока не используется.'),
@@ -1419,8 +1483,8 @@ def s_pack_ru ():
 		 P('Порт <b>502</b> — стандартный порт MODBUS TCP, но в Linux порты ниже 1024 требуют '
 		   'прав root. Не хотите работать под root — возьмите, например, '
 		   '<font face="Mono">5502</font> и укажите его в клиенте. Несколько MODBUS-слушателей могут '
-		   'разделять один target: шлюз выстроит их запросы в очередь. В режиме RAW два умолчания другие: '
-		   'connlm может быть только 1, а idletmo равен 86400 (не 60). RAW-слушателю последовательный порт '
+		   'разделять один target: шлюз выстроит их запросы в очередь. В режимах RAW и TELNET два умолчания другие: '
+		   'connlm может быть только 1, а idletmo равен 86400 (не 60). RAW- и TELNET-слушателю последовательный порт '
 		   'нужен целиком.'),
 		 H2('3.3.  Режим RAW (прозрачный)'),
 		 P('В режиме MODBUS шлюз понимает MODBUS. В режиме RAW — <b>нет</b>. Он просто переносит октеты от '
@@ -1465,7 +1529,48 @@ def s_pack_ru ():
 		   '(mbpoll -m rtu, minicom, pyserial), работает с удалённой линией как с местным портом. Скорость по-'
 		   'прежнему берётся из записи serials шлюза. Проверено: 1 МиБ в каждую сторону блоками с CRC32 '
 		   '(без потерь), четыре порта одновременно с mbpoll, 115200.'),
-		 P('Замечание для обоих режимов: начиная с X.00-14 вход последовательного порта «бинарно чистый». '
+		 P('<b>BREAK.</b> BREAK — это не байт, а состояние линии, поэтому в потоке октетов RAW его не передать. '
+		   'Если устройству нужен BREAK, есть два пути: слушатель в режиме TELNET (3.4) или команда '
+		   '<font face="Mono">mbus-ctl send break</font> (4.3). Вторая работает и для RAW-слушателя, и для порта MODBUS.'),
+		 H2('3.4.  Режим TELNET: консоли Cisco, VAX и другого оборудования'),
+		 P('Режим TELNET — это режим RAW для программы <font face="Mono">telnet</font>. Все правила RAW (3.3) '
+		   'действуют и здесь: один клиент, вытеснение, порт только для этого слушателя, скорость из записи '
+		   'serials, сутки тишины. Отличия такие:'),
+		 P('&bull; Шлюз говорит с клиентом на протоколе Telnet. Он сам предлагает режим «по символу» и двоичную '
+		   'передачу. Эхо делает устройство, а не telnet.'),
+		 P('&bull; <b>BREAK.</b> В telnet нажмите <font face="Mono">Ctrl+]</font>, затем наберите '
+		   '<font face="Mono">send brk</font>. Шлюз сначала отдаёт в линию всё, что вы набрали до этого, '
+		   'потом держит BREAK 300 мс. В журнале будет BRKSENT.'),
+		 P('&bull; Октет 0xFF проходит в обе стороны без потерь.'),
+		 P('&bull; Обычной программе «COM через TCP» этот режим не нужен. Она говорит без Telnet, ей нужен RAW.'),
+		 P('Так машина с несколькими USB-адаптерами становится консольным сервером. Консольный порт '
+		   'маршрутизатора или коммутатора Cisco, консоль VAX или Alpha (OPA0:), консоль любого сервера или '
+		   'модема подключается к своему слушателю. Администратор открывает её из любого места сети:'),
+		 C('listeners = (\n'
+		   '    { bind = "TCP:0.0.0.0:4001"; mode = "TELNET"; target = "/dev/ttyUSB1"; },\n'
+		   '    { bind = "TCP:0.0.0.0:4002"; mode = "TELNET"; target = "/dev/ttyUSB2"; }\n'
+		   ');\n'
+		   'serials = (\n'
+		   '    { device = "/dev/ttyUSB1"; chars = "9600, 8, N, 1"; flow = "NONE"; },\n'
+		   '    { device = "/dev/ttyUSB2"; chars = "9600, 8, N, 1"; flow = "NONE"; }\n'
+		   ');'),
+		 C('$ telnet шлюз 4001'),
+		 P('Один шлюз обслуживает до 128 последовательных портов, а шлюзов в сети может быть сколько угодно. '
+		   'Число консолей ограничено только числом адаптеров. Для консоли обычно подходит '
+		   '<font face="Mono">chars = "9600, 8, N, 1"</font> и <font face="Mono">flow = "NONE"</font>.'),
+		 P('Что важно знать о BREAK:'),
+		 P('&bull; <b>Адаптер должен уметь BREAK.</b> FTDI, CP210x и PL2303 умеют. Если драйвер не умеет BREAK '
+		   '(так у псевдотерминала, так может быть у дешёвого адаптера), ядро ничего не делает и ошибки не '
+		   'сообщает. В журнале всё равно будет BRKSENT. Проверьте адаптер на стенде до выезда.'),
+		 P('&bull; <b>Линия должна быть свободна.</b> Если устройство держит CTS выключенным или прислало XOFF, данные не '
+		   'уходят. Тогда шлюз ждёт 2 секунды и BREAK не посылает (BRKNODRAIN).'),
+		 P('&bull; <b>VAX.</b> BREAK останавливает VAX, только если на консоли это разрешено (переключатель '
+		   'Halt/Break enable). Иначе BREAK просто ничего не сделает.'),
+		 P('&bull; <b>Cisco.</b> Для восстановления пароля BREAK нужен в первые секунды загрузки. Подключитесь заранее '
+		   'и пошлите <font face="Mono">send brk</font>, как только пошли сообщения загрузки.'),
+		 P('Сами консоли Cisco и VAX со шлюзом не проверялись. Проверены протокол Telnet и порядок данных '
+		   'вокруг BREAK, на псевдотерминале.'),
+		 P('Замечание для всех режимов: начиная с X.00-14 вход последовательного порта «бинарно чистый». '
 		   'Порт больше не превращает CR в LF и не обрезает 8-й бит. Раньше октет 0x0D мог прийти как 0x0A на '
 		   'порту с настройками по умолчанию.')],
 		[H1('Глава 4.  Запуск шлюза'),
@@ -1504,8 +1609,8 @@ def s_pack_ru ():
 		   'строка <font face="Mono">DISTRIB_ARCH</font> в <font face="Mono">/etc/openwrt_release</font>): '
 		   '<font face="Mono">.ipk</font> для OpenWrt 24.10, <font face="Mono">.apk</font> для OpenWrt 25.12. '
 		   'Пакету больше ничего не нужно, сеть роутеру не нужна.'),
-		 C('# opkg install ./mbusgw-t2r_1.4.13-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.4.13-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.5.0-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.5.0-*_mipsel_24kc.apk'),
 		 P('Файлы лежат не там, где на Debian: программа — <font face="Mono">/usr/sbin/mbusgw-t2r</font>, '
 		   'файл настроек — <font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. После '
 		   'установки служба выключена. Настройте файл настроек, затем включите службу и запустите её:'),
@@ -1533,9 +1638,11 @@ def s_pack_ru ():
 			('reset connection 10.0.0.7', 'Отключить всех клиентов с этого адреса (10.0.0.7:44770 — только одного).'),
 			('reset connection /all', 'Отключить всех клиентов.'),
 			('restart gateway', 'Проверить файл настроек и перезапустить шлюз с ним.'),
+			('send break ttyUSB1', 'Послать BREAK в линию /dev/ttyUSB1 (300 мс; /duration=1000 --- 1 секунду, от 100 до 5000).'),
+			('send break 0', 'То же для линии с номером 0 из show lines.'),
 		 ], [58*mm, 105*mm], a_mono_cols=(0,)),
 		 P('Слова можно сокращать: <font face="Mono">sho conn /cont</font>, <font face="Mono">sho gw</font>, '
-		   '<font face="Mono">reset conn 7</font>, <font face="Mono">restart gw</font>. SERIALS — то же, что LINES, '
+		   '<font face="Mono">reset conn 7</font>, <font face="Mono">restart gw</font>, <font face="Mono">send br 0</font>. SERIALS — то же, что LINES, '
 		   'GW — то же, что GATEWAY. Слишком коротко только <font face="Mono">res</font>: это и RESET, и RESTART.'),
 		 C('$ sudo mbus-ctl sho conn\n'
 		   'Connections of the MODBUS gateway at 07-NOV-2026 00:07:44\n\n'
@@ -1546,6 +1653,14 @@ def s_pack_ru ():
 		   'Total: 2 connection(s)'),
 		 P('Id — номер соединения для reset. Sd — число в [#8] в строках журнала этого клиента. '
 		   'Errors — ответы с исключением MODBUS плюс запросы, на которых соединение оборвалось.'),
+		 P('<b>send break</b> посылает BREAK в последовательную линию. Это нужно консоли за RAW-слушателем, ведь '
+		   'её клиент послать BREAK не может (см. 3.3, 3.4). Линию укажите последней частью имени устройства '
+		   '(<font face="Mono">ttyUSB1</font>) или её номером из show lines. Полное имя пишите в двойных кавычках '
+		   '(<font face="Mono">"/dev/ttyUSB1"</font>): слово, которое начинается с /, mbus-ctl считает опцией. '
+		   'Если к линии подключён клиент, BREAK посылает его сеанс: сначала уходят данные клиента, потом BREAK, '
+		   'потом сеанс продолжается. Если линию занял обмен MODBUS, шлюз ждёт её до 3 секунд. Ответ: '
+		   '<font face="Mono">%T2R-S-CTLBRKSENT, A BREAK of 300 msec has been sent to &lt;/dev/ttyUSB1&gt;</font>. '
+		   'Длительность округляется вверх до 100 мс.'),
 		 P('<b>restart gateway</b> сначала проверяет файл настроек в отдельном процессе '
 		   '(<font face="Mono">mbusgw-t2r /settings=&lt;файл&gt; /check</font>). Если в файле ошибка (предупреждение не ошибка), ничего не '
 		   'перезапускается: вы видите строку ошибки, шлюз работает дальше со старыми настройками. Если файл хороший, '
@@ -1643,6 +1758,11 @@ def s_pack_ru ():
 				'опрашивает редко — он переподключится; чтобы держать соединение, увеличьте idletmo.'),
 			('%T2R-W-RAWBUSY, ...', 'К RAW-порту уже подключён клиент, а takeover = 0. Нормально: отключите '
 				'первого клиента или поставьте takeover = 1.'),
+			('В журнале BRKSENT, а консоль на BREAK не реагирует', 'Адаптер не умеет BREAK (ядро молчит); на VAX '
+				'останов по BREAK запрещён переключателем. Возьмите адаптер FTDI, CP210x или PL2303; на VAX '
+				'разрешите Halt/Break enable (3.4).'),
+			('Сразу после подключения клиент показывает странные символы \u00ff\u00fb', 'Клиент не telnet, а программа '
+				'«COM через TCP» или nc, подключённая к TELNET-слушателю. Для таких программ нужен mode = "RAW".'),
 			('%T2R-E-TXDRAINTMO, ...', 'USB-адаптер принял запрос, но не передал его в линию; запрос получает '
 				'исключение 4. Адаптер или его USB-связь зависли: dmesg | tail; переподключите адаптер или '
 				'перезагрузите плату. С X.00-13ECO01 линия из-за этого не блокируется.'),
@@ -1771,6 +1891,12 @@ def s_pack_ru ():
 			('CTLNOBACK', 'W', 'Шлюз не ответил после перезапуска вовремя; читайте его журнал.'),
 			('CTLRESETN', 'S', 'mbus-ctl reset connection отключил столько клиентов.'),
 			('CTLBADSEL', 'E', 'mbus-ctl reset connection нужно указать соединение: Id из sho conn, a.b.c.d, a.b.c.d:порт или /all.'),
+			('BRKSENT', 'I', 'BREAK послан в линию; показаны его длительность и кто попросил: IAC BRK of the client (клиент TELNET-слушателя) или SEND BREAK of the operator (mbus-ctl send break). Если устройство его не заметило, проверьте, умеет ли BREAK адаптер (3.4).'),
+			('BRKNODRAIN', 'W', 'BREAK не послан: данные в линию не ушли за 2 секунды. Устройство держит CTS выключенным или прислало XOFF. Проверьте кабель и flow.'),
+			('BRKTMO', 'W', 'mbus-ctl send break: сеанс на линии не взял BREAK вовремя. Повторите команду.'),
+			('BRKLATE', 'W', 'mbus-ctl send break: сеанс взял BREAK, но не закончил его за 11 секунд. Ищите в журнале BRKSENT или BRKNODRAIN.'),
+			('CTLBRKSENT', 'S', 'mbus-ctl send break: BREAK послан; (by its RAW/TELNET session) --- его послал сеанс клиента на этой линии.'),
+			('CTLBRKLINE', 'E', 'mbus-ctl send break без линии. Укажите устройство (ttyUSB1) или номер из show lines.'),
 			('CTLSELCOL', 'E', 'Соединение mbus-ctl reset connection --- не Id (от 1 до 4294967295), не a.b.c.d (без ведущих нулей) и не a.b.c.d:порт (от 1 до 65535, без знака и пробелов); колонка показывает, где ошибка.'),
 			('CTLCUT', 'W', 'Ответ не поместился в 64 КБ (многие сотни клиентов): таблица неполная.'),
 		 ], [26*mm, 11*mm, 126*mm], a_mono_cols=(0,)),

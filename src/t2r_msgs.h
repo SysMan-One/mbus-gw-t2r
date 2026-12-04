@@ -102,6 +102,10 @@
 **
 **	01-DEC-2026	CLD	V.01-04ECO12 / REV: 01.04.12 - ECHOSHORT (the echo of a write is too short to be compared), BCMISM
 **				(the byte count of an answer to a read is not the one the request asks for) are appended.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - The BREAK of a line (IAC BRK of a TELNET client, SEND BREAK
+**				of the control channel): BRKSENT, BRKNODRAIN, BRKTMO, BRKLATE (the gateway), CTLBRKSENT and CTLBRKLINE
+**				(mbus-ctl) are appended; LSNBADMODE names TELNET too.
 **--
 */
 
@@ -216,7 +220,7 @@ $DEF_MSG(T2R, INFO,	RAWSTART,		"[#!SL] !%I:!UW --- the raw session on <!AC> has 
 $DEF_MSG(T2R, INFO,	RAWSTOP,		"[#!SL] the raw session on <!AC> is finished: !UQ octets to the line, !UQ octets from the line") \
 $DEF_MSG(T2R, WARN,	RAWKICK,		"[#!SL] the raw session is taken over by !%I:!UW (#!SL) --- the old one is shut down") \
 $DEF_MSG(T2R, WARN,	RAWBUSY,		"[#!SL] !%I:!UW --- the raw listener is busy and <takeover> is off --- the connection is rejected") \
-$DEF_MSG(T2R, ERROR,	LSNBADMODE,		"[listener #!2ZL] --- unknown <mode> value <!AZ>, use MODBUS or RAW") \
+$DEF_MSG(T2R, ERROR,	LSNBADMODE,		"[listener #!2ZL] --- unknown <mode> value <!AZ>, use MODBUS, RAW or TELNET") \
 $DEF_MSG(T2R, ERROR,	LSNRAWSHR,		"[listener #!2ZL] --- target <!AZ> is used by the listener on port !UW too, a RAW listener needs the serial line for itself") \
 $DEF_MSG(T2R, ERROR,	LSNRAWOPT,		"[listener #!2ZL] --- <!AZ> is not allowed in the !AZ mode") \
 \
@@ -254,6 +258,12 @@ $DEF_MSG(T2R, ERROR,	CTLSELCOL,		"Bad connection <!AZ> at column !UL --- give an
 $DEF_MSG(T2R, ERROR,	NETWRTMO,		"[#!SL] The answer is not taken (!SL octets left) in !UL seconds --- the client does not read") \
 $DEF_MSG(T2R, WARN,	ECHOSHORT,		"[#!SL:<!AC>] Echo of the write request is !SL octets (the request !SL), !SL expected --- mismatch") \
 $DEF_MSG(T2R, WARN,	BCMISM,			"[#!SL:<!AC>] The answer counts !UL octets of data, the request asks for !UL --- not for this request (a late answer?)") \
+$DEF_MSG(T2R, INFO,	BRKSENT,		"[#!SL] <!AC> --- a BREAK of !UL msec has been sent (!AZ)") \
+$DEF_MSG(T2R, WARN,	BRKNODRAIN,		"[#!SL] <!AC> has not sent its output (!SL octets left) in !UL msec (CTS off? an XOFF?) --- the BREAK is not sent") \
+$DEF_MSG(T2R, WARN,	BRKTMO,			"<!AC> --- the RAW/TELNET session has not taken SEND BREAK in !UL msec --- the BREAK is not sent") \
+$DEF_MSG(T2R, WARN,	BRKLATE,		"<!AC> --- the RAW/TELNET session has taken SEND BREAK but has not finished it in !UL msec --- see BRKSENT/BRKNODRAIN in the log") \
+$DEF_MSG(T2R, SUCCESS,	CTLBRKSENT,		"A BREAK of !UL msec has been sent to <!AD>!AZ") \
+$DEF_MSG(T2R, ERROR,	CTLBRKLINE,		"Which line? Give its device or its number (see SHOW LINES): SEND BREAK ttyUSB1, SEND BREAK 0") \
 
 
 

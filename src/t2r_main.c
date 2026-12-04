@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-04ECO14"
-#define	__REV__		"01.04.14"
+#define	__IDENT__	"V.01-05"
+#define	__REV__		"01.05.00"
 
 /*
 **++
@@ -341,6 +341,12 @@
 **	03-DEC-2026	RRL	V.01-04ECO14 / REV: 01.04.14 (package version 1.4.14) - the revision of the package: T2R-TTY ECO11 (a
 **				device which comes back without the access rights is told once, DEVOPNERR; the errno of a failed reopen
 **				after the purge of the output); no change in this module.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 (package version 1.5.0) - RRL: the product version V.01-05, the BREAK of a serial line (TheWorks 49-96,
+**				49-97): <mode> "TELNET" of a listener - a RAW listener inside the Telnet framing, an IAC BRK of the
+**				client is a BREAK of the line ($T2R_RELAY(): every RAW rule holds for it); .brklock/.brkcond of a serial
+**				are set up here. T2R-TTY, T2R-NET, T2R-CTL (SEND BREAK of the control channel),
+**				MBUS-CTL (mbus-ctl SEND BREAK), T2R-MODBUS (no code change) - all V.01-05.
 **--
 */
 
@@ -533,6 +539,7 @@ static const CFG$KEYWORD	s_cfg_mode_kwd[] =				/* <mode> of a listener */
 {
 	{ "MODBUS",	T2R$K_MODE_MODBUS },
 	{ "RAW",	T2R$K_MODE_RAW },
+	{ "TELNET",	T2R$K_MODE_TELNET },
 	{ NULL,		0 }
 };
 
@@ -1131,8 +1138,8 @@ struct	sockaddr_in l_sk;
 
 
 /*
- * A check routine: a listener as a whole (a_arg - the root group): <target> names a serial; a RAW
- * listener has <connlm> 1 only; <takeover> is for RAW only; a MODBUS listener is refused on an
+ * A check routine: a listener as a whole (a_arg - the root group): <target> names a serial; a RAW or
+ * TELNET listener has <connlm> 1 only; <takeover> is for RAW/TELNET only; a MODBUS listener is refused on an
  * XON/XOFF line - IXON makes the kernel eat the 0x11/0x13 octets of the binary RTU frames.
  */
 static unsigned	s_cfg_chk_listener (
@@ -1151,10 +1158,10 @@ int32_t	l_int;
 
 	s_cfg_kwd (a_node, "mode", s_cfg_mode_kwd, T2R$K_MODE_MODBUS, &l_mode);
 
-	if ( (l_mode == T2R$K_MODE_RAW) && (1 & cfg$get_int(a_node, "connlm", &l_int)) && (l_int != 1) )
-		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "<connlm> %d: a RAW listener serves one client, only 1 is allowed", l_int);
+	if ( $T2R_RELAY(l_mode) && (1 & cfg$get_int(a_node, "connlm", &l_int)) && (l_int != 1) )
+		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "<connlm> %d: a RAW or TELNET listener serves one client, only 1 is allowed", l_int);
 
-	if ( (l_mode != T2R$K_MODE_RAW) && (1 & cfg$lookup(a_node, "takeover", &l_dummy)) )
+	if ( !$T2R_RELAY(l_mode) && (1 & cfg$lookup(a_node, "takeover", &l_dummy)) )
 		return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "<takeover> is not allowed in the MODBUS mode");
 
 	cfg$get_string(a_node, "target", &l_target, &l_len);
@@ -1173,7 +1180,7 @@ int32_t	l_int;
 
 
 /*
- * A check routine: <listeners> as a whole - the serial line of a RAW listener belongs to it alone: a
+ * A check routine: <listeners> as a whole - the serial line of a RAW/TELNET listener belongs to it alone: a
  * raw stream and MODBUS exchanges (or two raw streams) on one line would corrupt each other.
  */
 static unsigned	s_cfg_chk_listeners (
@@ -1200,11 +1207,11 @@ unsigned l_sa, l_sb;
 			s_cfg_kwd (l_b, "mode", s_cfg_mode_kwd, T2R$K_MODE_MODBUS, &l_mb);
 			cfg$get_string(l_b, "target", &l_tb, &l_lb);
 
-			if ( ((l_ma == T2R$K_MODE_RAW) || (l_mb == T2R$K_MODE_RAW)) && (l_la == l_lb) && !strncasecmp(l_ta, l_tb, l_la) )
+			if ( ($T2R_RELAY(l_ma) || $T2R_RELAY(l_mb)) && (l_la == l_lb) && !strncasecmp(l_ta, l_tb, l_la) )
 				{
 				cfg$get_string(l_b, "bind", &l_bind, &l_lbind);
 
-				return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "target \"%s\" is used by the listener <%s> too, a RAW listener "
+				return	s_cfg_refuse(a_msg, a_msgsz, a_msglen, "target \"%s\" is used by the listener <%s> too, a RAW/TELNET listener "
 					"needs the serial line for itself", l_ta, l_bind);
 				}
 			}
@@ -1277,6 +1284,7 @@ int	l_speed, l_databits, l_stopbits, l_rc;
 unsigned l_sts, l_csts;
 char	l_parity = 0, l_chars[64], l_why[160];
 T2R$_SERIAL	*l_serial;
+pthread_condattr_t l_cattr;
 
 	cfg$lookup(a_root, "serials", &l_list);
 
@@ -1364,6 +1372,20 @@ T2R$_SERIAL	*l_serial;
 		if ( (l_rc = pthread_mutex_init(&l_serial->lock, NULL)) )
 			return	$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_mutex_init()", l_rc, errno);
 
+		if ( (l_rc = pthread_mutex_init(&l_serial->brklock, NULL)) )
+			return	$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_mutex_init(brklock)", l_rc, errno);
+
+		/* SEND BREAK waits on it by CLOCK_MONOTONIC: a step of the wall clock does not cut or stretch the wait */
+		if ( (l_rc = pthread_condattr_init(&l_cattr)) )
+			return	$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_condattr_init()", l_rc, l_rc);
+
+		if ( (l_rc = pthread_condattr_setclock(&l_cattr, CLOCK_MONOTONIC))
+			|| (l_rc = pthread_cond_init(&l_serial->brkcond, &l_cattr)) )
+			return	pthread_condattr_destroy(&l_cattr),
+				$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_cond_init(brkcond)", l_rc, l_rc);
+
+		pthread_condattr_destroy(&l_cattr);
+
 		$PUTMSG_FAO(T2R$__DEVADDED, i, &l_serial->devname, l_serial->baud, l_serial->databits, 1, &l_parity,
 			l_serial->stopbits, &s_flow_tbl[l_serial->flow].kwd, l_serial->anstmo_msec, l_serial->inter_pdu_usec);
 
@@ -1382,8 +1404,8 @@ T2R$_SERIAL	*l_serial;
 /*
  *  DESCRIPTION: Take the <listeners> section of a validated settings tree (see s_cfg_settings[]):
  *	<bind>, <target>; <connlm> (default T2R$K_CONNLM_DEF), <idletmo> (default T2R$K_IDLETMO_DEF),
- *	<iotmo> (is stored, not used yet), <mode> (MODBUS - the default, RAW) and, for RAW, <takeover>
- *	(default 1). A RAW listener has <connlm> 1 and <idletmo> T2R$K_IDLETMO_MAX by default. Fill
+ *	<iotmo> (is stored, not used yet), <mode> (MODBUS - the default, RAW, TELNET) and, for RAW/TELNET,
+ *	<takeover> (default 1). A RAW/TELNET listener has <connlm> 1 and <idletmo> T2R$K_IDLETMO_MAX by default. Fill
  *	the global table of listeners.
  *
  *  INPUTS:
@@ -1426,11 +1448,11 @@ T2R$_LISTENER	*l_listener;
 		s_cfg_kwd (l_elem, "mode", s_cfg_mode_kwd, T2R$K_MODE_MODBUS, &l_listener->mode);
 
 		/*
-		 * A RAW listener relays a stream of a single client: one session at a time, and the client
+		 * A RAW/TELNET listener relays a stream of a single client: one session at a time, and the client
 		 * may stay silent for hours (a terminal, a rarely polling SCADA) - a dead peer is detected
 		 * by the TCP keepalive, not by the idle timeout.
 		 */
-		if ( l_listener->mode == T2R$K_MODE_RAW )
+		if ( $T2R_RELAY(l_listener->mode) )
 			{
 			l_listener->connlm = 1;
 			l_listener->idletmo = T2R$K_IDLETMO_MAX;
@@ -1459,7 +1481,8 @@ T2R$_LISTENER	*l_listener;
 
 		$PUTMSG_FAO(T2R$__LSNADDED, i, &l_listener->serial->devname, "TCP",
 			&l_listener->sk.sin_addr, ntohs(l_listener->sk.sin_port), l_listener->connlm, l_listener->idletmo,
-			(l_listener->mode == T2R$K_MODE_RAW) ? (l_listener->takeover ? "RAW (takeover)" : "RAW") : "MODBUS");
+			(l_listener->mode == T2R$K_MODE_RAW) ? (l_listener->takeover ? "RAW (takeover)" : "RAW")
+			: (l_listener->mode == T2R$K_MODE_TELNET) ? (l_listener->takeover ? "TELNET (takeover)" : "TELNET") : "MODBUS");
 
 		g_listeners_nr++;
 		}

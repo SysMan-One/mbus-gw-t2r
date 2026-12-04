@@ -12,12 +12,18 @@ mbus-ctl \- monitor and control the MODBUS gateway
 .B mbus-ctl RESTART GATEWAY
 .RI [ /WAIT= seconds " | " /NOWAIT ]
 .br
+.B mbus-ctl SEND BREAK
+.RI { device | line }
+.RI [ /DURATION= msec ]
+.br
 .B mbus-ctl HELP
 .SH DESCRIPTION
 Communicate with a running mbusgw-t2r gateway through its local control socket.
 SHOW displays clients, serial lines or gateway status.
 RESET disconnects selected clients.
 RESTART validates the settings and restarts the running gateway.
+SEND BREAK sends a BREAK to a serial line: the last part of its device name
+(ttyUSB1; a full one in double quotes) or its number in SHOW LINES.
 .SH OPTIONS
 .TP
 .BI /SOCKET= path
@@ -33,5 +39,8 @@ Wait for the gateway to restart.
 .TP
 .B /NOWAIT
 Do not wait for the gateway to restart.
+.TP
+.BI /DURATION= msec
+The length of the BREAK, 100 to 5000, default 300, rounded up to 100.
 .SH SEE ALSO
 .BR mbusgw-t2r (8)

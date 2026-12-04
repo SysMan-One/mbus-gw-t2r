@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-NET"
-#define	__IDENT__	"V.01-04ECO02"
-#define	__REV__		"01.04.02"
+#define	__IDENT__	"V.01-05"
+#define	__REV__		"01.05.00"
 
 /*
 **++
@@ -121,6 +121,9 @@
 **
 **	01-DEC-2026	CLD	V.01-04ECO02 / REV: 01.04.02 - <g_exit_flag>, <g_trace> come from t2r_defs.h (volatile sig_atomic_t),
 **				were extern int here; no change of behaviour.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - A TELNET listener is served as a RAW one ($T2R_RELAY()): one
+**				client, the takeover, the keepalive; t2r$tty_raw_relay() is told to speak Telnet.
 **--
 */
 
@@ -483,8 +486,8 @@ static inline int	s_net_mbap_tx (
 
 
 /*
- *   DESCRIPTION: Serve a session of a RAW listener: relay the octets between the client and the
- *	serial line (t2r$tty_raw_relay()) and report the counters. At the end the session drops
+ *   DESCRIPTION: Serve a session of a RAW or TELNET listener: relay the octets between the client and the
+ *	serial line (t2r$tty_raw_relay(), with the Telnet framing for TELNET) and report the counters. At the end the session drops
  *	itself as the current one of the listener - under .rawlock and BEFORE the caller closes the
  *	socket: the dispatcher does shutdown() of the current session's socket on a takeover, so it
  *	must never see a closed (and maybe already reused) descriptor number.
@@ -508,7 +511,8 @@ T2R$_LISTENER	*l_listener = a_session->listener;
 	$PUTMSG_FAO(T2R$__RAWSTART, a_session->sd, &a_session->sk.sin_addr, ntohs(a_session->sk.sin_port), &a_session->target->devname);
 
 	/* The relay updates the counters as it goes: SHOW CONNECTIONS sees them live */
-	l_rc = t2r$tty_raw_relay (a_session->target, a_session->sd, l_listener->idletmo, &a_session->nrx, &a_session->ntx);
+	l_rc = t2r$tty_raw_relay (a_session->target, a_session->sd, l_listener->idletmo, (l_listener->mode == T2R$K_MODE_TELNET),
+		&a_session->nrx, &a_session->ntx);
 
 	$PUTMSG_FAO(T2R$__RAWSTOP, a_session->sd, &a_session->target->devname, a_session->nrx, a_session->ntx);
 
@@ -569,9 +573,9 @@ $DESCRIPTOR_S	(l_rtu_resp_dsc, (2*MODBUS$SZ_MAXPDU));
 
 
 	/*
-	 * A RAW listener: no MODBUS state machine at all, the whole session is a relay
+	 * A RAW or TELNET listener: no MODBUS state machine at all, the whole session is a relay
 	 */
-	if ( l_session->listener->mode == T2R$K_MODE_RAW )
+	if ( $T2R_RELAY(l_session->listener->mode) )
 		{
 		s_net_raw_session (l_session);
 		goto	l_exit;							/* The common exit path */
@@ -901,7 +905,7 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 					 * the sessions do decrement it at their exit. A RAW listener is limited by its
 					 * .rawsess instead: the old session may still be leaving after a takeover.
 					 */
-					if ( (g_listeners[i].mode != T2R$K_MODE_RAW)
+					if ( !$T2R_RELAY(g_listeners[i].mode)
 						&& (g_listeners[i].connlm <= __atomic_load_n(&g_listeners[i].sessions, __ATOMIC_ACQUIRE)) )
 						{
 						$PUTMSG_FAO(T2R$__CONNLIMIT, l_sd, &l_sk.sin_addr, ntohs(l_sk.sin_port), g_listeners[i].connlm);
@@ -927,7 +931,7 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 					l_session->listener = &g_listeners[i];
 					l_session->start = time(NULL);
 
-					if ( (g_listeners[i].mode == T2R$K_MODE_RAW) && !(1 & s_net_raw_admit(&g_listeners[i], l_session)) )
+					if ( $T2R_RELAY(g_listeners[i].mode) && !(1 & s_net_raw_admit(&g_listeners[i], l_session)) )
 						{
 						close(l_sd);
 						free(l_session);

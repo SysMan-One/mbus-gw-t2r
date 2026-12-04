@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-CTL"
-#define	__IDENT__	"V.01-04ECO06"
-#define	__REV__		"01.04.06"
+#define	__IDENT__	"V.01-05"
+#define	__REV__		"01.05.00"
 
 /*
 **++
@@ -29,11 +29,13 @@
 **		SHOW_CONNECTIONS	- LISTENER + CONN records (the TCP clients and their counters)
 **		RESET_CONNECTIONS	- ALL | ID | ADDR [PORT]: shutdown() of the client sockets
 **		RESTART_GATEWAY		- check the settings by a child "/CHECK" run, then re-exec
+**		SEND_BREAK		- DEVICE | LINE [BRKMSEC]: a BREAK to a serial line (T2R-TTY)
 **
 **	How it is plugged into the gateway: main() calls t2r$ctl_start() after the listeners are up and
 **	t2r$ctl_stop() at the exit; the sessions are seen through the registry of T2R-NET
 **	(t2r$net_sess_walk()); RESTART raises <g_restart_flag> and <g_exit_flag>, main() does the rest.
-**	The data path (T2R-NET sessions, T2R-TTY) does not know about this module at all.
+**	The data path (T2R-NET sessions, T2R-TTY) does not know about this module at all: SEND BREAK calls
+**	t2r$tty_send_break(), which hands the request to a RAW/TELNET session of the line itself.
 **
 **  AUTHORS: StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
 **
@@ -72,6 +74,9 @@
 **
 **	01-DEC-2026	CLD	V.01-04ECO06 / REV: 01.04.06 - <g_exit_flag>, <g_trace> come from t2r_defs.h (volatile sig_atomic_t),
 **				were extern int here; no change of behaviour.
+**
+**	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - SEND_BREAK (s_ctl_send_break(), t2r$tty_send_break() of T2R-TTY): a
+**				BREAK to a serial line, chosen by its device or line number; the MODE of a TELNET listener.
 **--
 */
 
@@ -308,6 +313,14 @@ uint64_t	l_q;
 
 
 
+/* The MODE field of a listener mode: T2R$K_MODE_* -> T2R$K_CTL_MODE_* */
+static inline uint16_t	s_ctl_mode (int a_mode)
+{
+	return	(a_mode == T2R$K_MODE_RAW) ? T2R$K_CTL_MODE_RAW : (a_mode == T2R$K_MODE_TELNET) ? T2R$K_CTL_MODE_TELNET : T2R$K_CTL_MODE_MODBUS;
+}
+
+
+
 /*
  *   DESCRIPTION: Put the ADDR and PORT fields of a socket address.
  *
@@ -354,7 +367,7 @@ T2R$_LISTENER	*l_lsnr;
 		s_ctl_rec(a_ans, T2R$K_CTL_REC_LISTENER);
 		s_ctl_putl(a_ans, T2R$K_CTL_TAG_LSN, (uint32_t) i);
 		s_ctl_put_addr(a_ans, &l_lsnr->sk);
-		s_ctl_putw(a_ans, T2R$K_CTL_TAG_MODE, (l_lsnr->mode == T2R$K_MODE_RAW) ? T2R$K_CTL_MODE_RAW : T2R$K_CTL_MODE_MODBUS);
+		s_ctl_putw(a_ans, T2R$K_CTL_TAG_MODE, s_ctl_mode(l_lsnr->mode));
 		s_ctl_putac(a_ans, T2R$K_CTL_TAG_TARGET, &l_lsnr->target);
 		s_ctl_putw(a_ans, T2R$K_CTL_TAG_STATE, (0 <= l_lsnr->fd) ? T2R$K_CTL_STATE_UP : T2R$K_CTL_STATE_DOWN);
 		s_ctl_putl(a_ans, T2R$K_CTL_TAG_CONNLM, (uint32_t) l_lsnr->connlm);
@@ -388,7 +401,7 @@ T2R$_CTL_ANS	*l_ans = a_arg;
 	s_ctl_putl(l_ans, T2R$K_CTL_TAG_ID, a_session->id);
 	s_ctl_putl(l_ans, T2R$K_CTL_TAG_SD, (uint32_t) a_session->sd);
 	s_ctl_putl(l_ans, T2R$K_CTL_TAG_LSN, (uint32_t) (a_session->listener - g_listeners));
-	s_ctl_putw(l_ans, T2R$K_CTL_TAG_MODE, (a_session->listener->mode == T2R$K_MODE_RAW) ? T2R$K_CTL_MODE_RAW : T2R$K_CTL_MODE_MODBUS);
+	s_ctl_putw(l_ans, T2R$K_CTL_TAG_MODE, s_ctl_mode(a_session->listener->mode));
 	s_ctl_put_addr(l_ans, &a_session->sk);
 	s_ctl_putq(l_ans, T2R$K_CTL_TAG_SINCE, (uint64_t) a_session->start);
 	s_ctl_putw(l_ans, T2R$K_CTL_TAG_RESET, (uint16_t) !!a_session->reset);
@@ -819,6 +832,140 @@ int	l_rc;
 
 
 /*
+ *   DESCRIPTION: Does a device name given by the operator name this serial line: the whole <device>
+ *	("/dev/ttyUSB1") or its last part ("ttyUSB1"). The last part is there for the DCL style command line of
+ *	mbus-ctl, where a word starting with "/" is a qualifier.
+ *
+ *   INPUTS:
+ *	a_devname:	The <device> of a line
+ *	a_name:		The given name, not NUL-terminated
+ *	a_len:		Its length
+ *
+ *   RETURNS:
+ *	1 - yes, 0 - no
+ */
+static int	s_ctl_devmatch (
+	const	ASC	*a_devname,
+	const	void	*a_name,
+		unsigned a_len
+		)
+{
+unsigned	l_dlen = $ASCLEN(a_devname);
+const char	*l_dev = $ASCPTR(a_devname);
+
+	if ( (l_dlen == a_len) && !memcmp(l_dev, a_name, a_len) )
+		return	1;
+
+	return	(l_dlen > a_len) && (l_dev[l_dlen - a_len - 1] == '/') && !memcmp(l_dev + l_dlen - a_len, a_name, a_len)
+		&& !memchr(a_name, '/', a_len);
+}
+
+
+
+/*
+ *   DESCRIPTION: SEND BREAK - a BREAK to a serial line (t2r$tty_send_break()): for a console of a router
+ *	or of a VAX behind a RAW listener, whose client cannot send it. The line: DEVICE (its name as in
+ *	<serials> or the last part of it, s_ctl_devmatch()) or LINE (its number in SHOW LINES); BRKMSEC - the duration, T2R$K_BRK_MSEC_DEF if absent.
+ *	The control thread waits for the BREAK: T2R$K_BRK_WAIT_MSEC at most.
+ *
+ *   INPUTS:
+ *	a_ans:		An answer
+ *	a_req, a_reqsz:	The request PDU
+ *
+ *   IMPLICIT INPUTS:
+ *	g_serials, g_serials_nr
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS (the answer has DEVICE, BRKMSEC and RELAY), STS$K_ERROR - see REASON
+ */
+static int	s_ctl_send_break (
+		T2R$_CTL_ANS	*a_ans,
+		void		*a_req,
+		unsigned	a_reqsz
+		)
+{
+int	l_rc, l_relay = 0, l_idx = -1;
+unsigned	l_type = 0, l_len = 0;
+void	*l_p = NULL;
+uint64_t	l_val = 0, l_msec = T2R$K_BRK_MSEC_DEF;
+T2R$_SERIAL	*l_serial;
+
+	if ( 1 & __tlv$lookup(a_req, a_reqsz, NULL, T2R$K_CTL_TAG_DEVICE, &l_type, &l_p, &l_len) )
+		{
+		if ( (l_type != TAG$K_BBLOCK) || !l_len )
+			return	s_ctl_fail(a_ans, "bad DEVICE argument");
+
+		for (int i = 0; i < g_serials_nr; i++)
+			{
+			if ( !s_ctl_devmatch(&g_serials[i].devname, l_p, l_len) )
+				continue;
+
+			if ( 0 <= l_idx )
+				return	s_ctl_fail(a_ans, "<%.*s> names more than one line, give the whole device or the line number",
+					(int) $MIN(l_len, 128), (char *) l_p);
+			l_idx = i;
+			}
+
+		if ( 0 > l_idx )
+			return	s_ctl_fail(a_ans, "no serial line <%.*s>, see SHOW LINES", (int) $MIN(l_len, 128), (char *) l_p);
+		}
+	else if ( 1 & (l_rc = s_ctl_getnum(a_req, a_reqsz, T2R$K_CTL_TAG_LINE, &l_val)) )
+		{
+		if ( l_val >= (uint64_t) g_serials_nr )
+			return	s_ctl_fail(a_ans, "no serial line %" PRIu64 ", see SHOW LINES", l_val);
+
+		l_idx = (int) l_val;
+		}
+	else if ( l_rc == STS$K_ERROR )
+		return	s_ctl_fail(a_ans, "bad LINE argument");
+	else	return	s_ctl_fail(a_ans, "which line? Give a device or a line number");
+
+	if ( !(1 & (l_rc = s_ctl_getnum(a_req, a_reqsz, T2R$K_CTL_TAG_BRKMSEC, &l_msec))) && (l_rc == STS$K_ERROR) )
+		return	s_ctl_fail(a_ans, "bad BRKMSEC argument");
+
+	if ( !$ISINRANGE(l_msec, T2R$K_BRK_MSEC_MIN, T2R$K_BRK_MSEC_MAX) )
+		return	s_ctl_fail(a_ans, "duration %" PRIu64 " msec is out of %d..%d", l_msec, T2R$K_BRK_MSEC_MIN, T2R$K_BRK_MSEC_MAX);
+
+	l_serial = &g_serials[l_idx];
+
+	if ( l_serial->state == T2R$K_STATE_IDLE )
+		return	s_ctl_fail(a_ans, "line <%.*s> is not used by any listener", $ASC(&l_serial->devname));
+
+	l_rc = t2r$tty_send_break (l_serial, (int) l_msec, &l_relay);
+
+	if ( l_rc == T2R$__BRKSENT )
+		{
+		s_ctl_putac(a_ans, T2R$K_CTL_TAG_DEVICE, &l_serial->devname);
+		s_ctl_putl(a_ans, T2R$K_CTL_TAG_BRKMSEC, (uint32_t) (((l_msec + 99) / 100) * 100));
+		s_ctl_putw(a_ans, T2R$K_CTL_TAG_RELAY, (uint16_t) l_relay);
+
+		return	STS$K_SUCCESS;
+		}
+
+	if ( l_rc == STS$K_WARN )
+		return	s_ctl_fail(a_ans, "a BREAK is being sent to <%.*s> already", $ASC(&l_serial->devname));
+
+	if ( l_rc == T2R$__DEVABSENT )
+		return	s_ctl_fail(a_ans, "device <%.*s> is absent", $ASC(&l_serial->devname));
+
+	if ( l_rc == T2R$__DEVBUSY )
+		return	s_ctl_fail(a_ans, "line <%.*s> is busy (a MODBUS exchange, a session which starts), try again", $ASC(&l_serial->devname));
+
+	if ( l_rc == T2R$__BRKNODRAIN )
+		return	s_ctl_fail(a_ans, "line <%.*s> has not sent its output (CTS off? an XOFF?), no BREAK", $ASC(&l_serial->devname));
+
+	if ( l_rc == T2R$__BRKLATE )
+		return	s_ctl_fail(a_ans, "the session of <%.*s> has taken the BREAK but not finished it, see the log of the gateway", $ASC(&l_serial->devname));
+
+	if ( l_rc == T2R$__BRKTMO )
+		return	s_ctl_fail(a_ans, "the session of <%.*s> has not taken the BREAK in time, try again", $ASC(&l_serial->devname));
+
+	return	s_ctl_fail(a_ans, "the BREAK to <%.*s> has failed, status %d, see the log of the gateway", $ASC(&l_serial->devname), l_rc);
+}
+
+
+
+/*
  * The commands: a code of u_csr -> a routine
  */
 typedef struct	t2r_ctl_cmd_t {
@@ -833,6 +980,7 @@ static const T2R$_CTL_CMD	s_ctl_cmds [] = {
 	{ T2R$K_CTL_CMD_SHOW_CONNECTIONS,	"SHOW CONNECTIONS",	s_ctl_show_conn },
 	{ T2R$K_CTL_CMD_RESET_CONNECTIONS,	"RESET CONNECTIONS",	s_ctl_reset_conn },
 	{ T2R$K_CTL_CMD_RESTART_GATEWAY,	"RESTART GATEWAY",	s_ctl_restart_gw },
+	{ T2R$K_CTL_CMD_SEND_BREAK,		"SEND BREAK",		s_ctl_send_break },
 };
 
 
