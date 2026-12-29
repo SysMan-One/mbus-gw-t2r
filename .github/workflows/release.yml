@@ -99,6 +99,11 @@
 #				for the cross builds; mips: libmosquitto from its sources into /opt/cross), the binary must need
 #				libmosquitto, the .deb/.rpm must depend on it; EPEL on Rocky 9 for the rpm test; the OpenWrt
 #				test installs libmosquitto-nossl from the feeds first.
+#
+#	29-DEC-2026	CLD	V.01-06: mipsel and mips64el are built as mips - on the sysroot of the cross compiler, without
+#				the packages of a foreign architecture (its libc6 lagged the security update of the host one:
+#				apt refused libc6:mipsel), libmosquitto from its sources, the .deb dependencies explicitly;
+#				the 32-bit mips and mipsel link libatomic statically (StarLet 1.10+ has 64-bit atomics).
 #--
 
 name: release
@@ -337,16 +342,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: mipsel,   triplet: mipsel-linux-gnu,         qemu: qemu-mipsel,   rpm: mipsel,   proc: mipsel,   libc: apt, sysroot: / }
-          - { arch: mips64el, triplet: mips64el-linux-gnuabi64,  qemu: qemu-mips64el, rpm: mips64el, proc: mips64el, libc: apt, sysroot: / }
-          - { arch: armhf,    triplet: arm-linux-gnueabihf,      qemu: qemu-arm,      rpm: armv7hl,  proc: armv7l,   libc: apt, sysroot: / }
-          - { arch: mips,     triplet: mips-linux-gnu,           qemu: qemu-mips,     rpm: mips,     proc: mips,     libc: none, sysroot: /usr/mips-linux-gnu }
+          - { arch: mipsel,   triplet: mipsel-linux-gnu,         qemu: qemu-mipsel,   rpm: mipsel,   proc: mipsel,   libc: none, sysroot: /usr/mipsel-linux-gnu,        ldlibs: '-Wl,--push-state,-Bstatic,-latomic,--pop-state' }
+          - { arch: mips64el, triplet: mips64el-linux-gnuabi64,  qemu: qemu-mips64el, rpm: mips64el, proc: mips64el, libc: none, sysroot: /usr/mips64el-linux-gnuabi64, ldlibs: '' }
+          - { arch: armhf,    triplet: arm-linux-gnueabihf,      qemu: qemu-arm,      rpm: armv7hl,  proc: armv7l,   libc: apt,  sysroot: /,                            ldlibs: '' }
+          - { arch: mips,     triplet: mips-linux-gnu,           qemu: qemu-mips,     rpm: mips,     proc: mips,     libc: none, sysroot: /usr/mips-linux-gnu,          ldlibs: '-Wl,--push-state,-Bstatic,-latomic,--pop-state' }
     runs-on: ubuntu-24.04
     container: debian:bookworm
     env:
       ARCH: ${{ matrix.arch }}
       TRIPLET: ${{ matrix.triplet }}
       PROC: ${{ matrix.proc }}
+      LDLIBS: ${{ matrix.ldlibs }}
     steps:
       #	Debian 12 has no mips (big endian): no libc6:mips to install (dpkg-shlibdeps needs it), the
       #	compiler and its C library (libc6-dev-mips-cross, /usr/mips-linux-gnu) are there
@@ -381,12 +387,14 @@ jobs:
           cmake -S /tmp/yalibcfg -B /tmp/yalibcfg/build -DCMAKE_BUILD_TYPE=Release \
             -DYALIBCFG_M_HELPLIB=OFF -DYALIBCFG_M_EXAMPLES=OFF -DYALIBCFG_M_TESTS=OFF \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
-            -DCMAKE_PREFIX_PATH=/opt/cross -DCMAKE_INSTALL_PREFIX=/opt/cross
+            -DCMAKE_PREFIX_PATH=/opt/cross -DCMAKE_INSTALL_PREFIX=/opt/cross -DCMAKE_C_STANDARD_LIBRARIES="$LDLIBS"
           cmake --build /tmp/yalibcfg/build -j "$(nproc)"
           cmake --install /tmp/yalibcfg/build
 
-      #	Debian 12 has no libmosquitto:mips either: its client library (no broker, no TLS) is built as StarLet is
-      - name: Build and install libmosquitto (mips)
+      #	No libmosquitto:<arch> from the archive for mips (not in Debian 12), mipsel and mips64el (a foreign architecture
+      #	of the archive lags a security update of the host's libc6 now and then - apt refuses both): its client library
+      #	(no broker, no TLS) is built as StarLet is
+      - name: Build and install libmosquitto (mips, mipsel, mips64el)
         if: matrix.libc == 'none'
         run: |
           git clone --depth 1 --branch "$MOSQUITTO_TAG" "$MOSQUITTO_REPO" /tmp/mosquitto
@@ -405,7 +413,8 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
             -DCMAKE_PREFIX_PATH=/opt/cross -DT2R_DEB_ARCH="$ARCH" -DT2R_DEB_SHLIBDEPS="$shlibdeps" \
-            -DT2R_RPM_ARCH=${{ matrix.rpm }} -DT2R_TESTS=OFF -DT2R_MQTT=ON -DCMAKE_LIBRARY_PATH="/usr/lib/$TRIPLET;/opt/cross/lib"
+            -DT2R_RPM_ARCH=${{ matrix.rpm }} -DT2R_TESTS=OFF -DT2R_MQTT=ON -DCMAKE_LIBRARY_PATH="/usr/lib/$TRIPLET;/opt/cross/lib" \
+            -DCMAKE_C_STANDARD_LIBRARIES="$LDLIBS"
           grep -q '^HAVE_TIOCRS485:INTERNAL=1' build/CMakeCache.txt || { echo 'No RS-485 (TIOCSRS485)'; exit 1; }
           cmake --build build -j "$(nproc)"
           cd build && cpack -G DEB && cpack -G RPM
