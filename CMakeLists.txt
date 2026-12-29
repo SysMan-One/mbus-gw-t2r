@@ -158,6 +158,9 @@
 #				(T2R_UDEV_GMAC_TXCSUM, by default as T2R_SYSTEMD_UNIT at the first configure); postinst/%post apply it to the interfaces
 #				of rk_gmac-dwmac at once; the .deb recommends, the .rpm suggests ethtool (TheWorks 49-124);
 #				README.md: the text lost by 6c4dcab is back (with the StarLet 1.9.2 of ECO01).
+#
+#	29-DEC-2026	CLD	V.01-06: the request pool (<workers>) and the MQTT channel: src/t2r_mqtt.c, T2R_MQTT (AUTO/ON/OFF)
+#				links libmosquitto when it is found (T2R_MQTT_MOSQUITTO).
 #--
 
 cmake_minimum_required (VERSION 3.10)
@@ -267,12 +270,31 @@ set ( T2R_SOURCES                                               # TOOTOO Router
 	src/t2r_modbus.h
 	src/t2r_modbus.c
 	src/t2r_ctl.c
+	src/t2r_mqtt.c
 	src/t2r_ctlproto.h
 )
 
 
 add_executable ( ${T2R_TARGET} ${T2R_SOURCES})
 target_link_libraries( ${T2R_TARGET} yaLIBCFG::yalibcfg StarLet::starlet pthread rt)
+
+#   V.01-06: the MQTT channel (src/t2r_mqtt.c) by libmosquitto - AUTO: when it is found (mosquitto.h + libmosquitto),
+#   ON: required, OFF: not built in (an <mqtt> group of the settings is then ignored with MQTTOFF)
+set (T2R_MQTT "AUTO" CACHE STRING "The MQTT channel by libmosquitto: AUTO, ON, OFF")
+if (NOT T2R_MQTT STREQUAL "OFF")
+	find_path (MOSQUITTO_INCLUDE_DIR mosquitto.h)
+	find_library (MOSQUITTO_LIBRARY mosquitto)
+	if (MOSQUITTO_INCLUDE_DIR AND MOSQUITTO_LIBRARY)
+		target_compile_definitions (${T2R_TARGET} PRIVATE T2R_MQTT_MOSQUITTO=1)
+		target_include_directories (${T2R_TARGET} PRIVATE ${MOSQUITTO_INCLUDE_DIR})
+		target_link_libraries (${T2R_TARGET} ${MOSQUITTO_LIBRARY})
+		message (STATUS "MQTT channel: libmosquitto ${MOSQUITTO_LIBRARY}")
+	elseif (T2R_MQTT STREQUAL "ON")
+		message (FATAL_ERROR "T2R_MQTT=ON: libmosquitto (mosquitto.h, libmosquitto) is not found")
+	else ()
+		message (STATUS "MQTT channel: libmosquitto is not found, not built in")
+	endif ()
+endif ()
 
 #
 #   mbus-ctl - the monitoring and control utility: talks to the gateway over its local control socket
@@ -298,7 +320,7 @@ option (T2R_TESTS "Build the CTest tests of the parse routines and of s_str()" O
 if (T2R_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/t2r_parse_test.c")
 	enable_testing ()
 
-	add_executable (t2r_parse_test tests/t2r_parse_test.c src/t2r_net.c src/t2r_tty.c src/t2r_modbus.c src/t2r_ctl.c)
+	add_executable (t2r_parse_test tests/t2r_parse_test.c src/t2r_net.c src/t2r_tty.c src/t2r_modbus.c src/t2r_ctl.c src/t2r_mqtt.c)
 	target_link_libraries (t2r_parse_test yaLIBCFG::yalibcfg StarLet::starlet pthread rt)
 	add_test (NAME t2r_parse COMMAND t2r_parse_test)
 

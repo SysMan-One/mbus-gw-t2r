@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-CTL"
-#define	__IDENT__	"V.01-05ECO01"
-#define	__REV__		"01.05.01"
+#define	__IDENT__	"V.01-06"
+#define	__REV__		"01.06.00"
 
 /*
 **++
@@ -81,6 +81,12 @@
 **	07-DEC-2026	RRL	V.01-05ECO01 / REV: 01.05.01 - s_ctl_fail(): a cut REASON is at most sizeof(l_text) - 1
 **				octets (was sizeof(l_text): the NUL of vsnprintf() went out with it), a failed vsnprintf()
 **				gives an empty REASON (TheWorks 49-100).
+**
+**	29-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - The core of the commands is apart from the channel: s_ctl_exec() runs a
+**				command (one at a time, s_ctl_exec_lock: the TLV thread and the MQTT channel), the answer is TLV
+**				or JSON (T2R$_CTL_ANS.json: s_ctl_put()/s_ctl_rec() append "name":value, s_ctl_tags[] - the tags
+**				by name); t2r$ctl_json() takes a JSON request, makes the TLV request of it and gives the JSON
+**				answer - the MQTT channel (T2R-MQTT) uses it. The TLV channel is not changed.
 **--
 */
 
@@ -128,8 +134,6 @@ extern char	**environ;
 static	int		s_ctl_sd = -1;						/* The listening AF_UNIX socket		*/
 static	pthread_t	s_ctl_tid;						/* The control thread, joined at the stop	*/
 static	ASC		s_ctl_path;						/* < sizeof(sun_path): sts stays NUL-terminated */
-static	int		s_ctl_restart;						/* RESTART is accepted: raise the flags	*/
-										/* after the answer has been sent	*/
 
 
 /*
@@ -139,7 +143,258 @@ static	int		s_ctl_restart;						/* RESTART is accepted: raise the flags	*/
 typedef struct	t2r_ctl_ans_t {
 	AVPROTO_PDU	*pdu;							/* T2R$K_CTL_ANSSZ octets		*/
 	int		cut;							/* Flag: No room for one more record	*/
+
+	/*
+	 * V.01-06: the same answer as JSON (the MQTT channel, t2r$ctl_json()): .pdu is NULL then, every
+	 * s_ctl_put() appends "name":value to the record object of the last s_ctl_rec()
+	 */
+	char		*json;							/* T2R$K_CTL_JSONSZ octets, or NULL: TLV	*/
+	size_t		jlen;							/* Octets in .json			*/
+	int		jrecs;							/* Records opened			*/
+	int		restart;						/* RESTART GATEWAY is accepted: the caller	*/
+										/* raises the flags after the answer	*/
+	int		jcount;							/* COUNT has been put (RESET): .count	*/
+	uint32_t	count;
+	unsigned	jreasonlen;						/* REASON of a failure, top level	*/
+	char		jreason [T2R$K_CTL_RECMAX / 2];
 } T2R$_CTL_ANS;
+
+#define	T2R$K_CTL_JSONSZ	16384					/* The longest JSON answer (MQTT payload)	*/
+#define	T2R$K_CTL_JSONREC	1024					/* Room kept for one record + the tail	*/
+#define	T2R$K_CTL_JSONANS	(T2R$K_CTL_JSONSZ + T2R$K_CTL_JSONREC + 6 * (T2R$K_CTL_RECMAX / 2) + 64)	/* Records +	*/
+										/* the envelope + REASON escaped at its longest	*/
+
+static pthread_mutex_t	s_ctl_exec_lock = PTHREAD_MUTEX_INITIALIZER;	/* One command at a time: TLV or MQTT	*/
+
+/*
+ * The tags of the protocol by name and type: the keys of a JSON request and answer (t2r_ctlproto.h)
+ */
+typedef struct	t2r_ctl_tagdef_t {
+	uint16_t	tag, type;
+	const char	*name;
+} T2R$_CTL_TAGDEF;
+
+static const T2R$_CTL_TAGDEF	s_ctl_tags [] = {
+	{T2R$K_CTL_TAG_REC, TAG$K_WORD, "rec"},		{T2R$K_CTL_TAG_REASON, TAG$K_BBLOCK, "reason"},
+	{T2R$K_CTL_TAG_TEXT, TAG$K_BBLOCK, "text"},	{T2R$K_CTL_TAG_COUNT, TAG$K_LONGWORD, "count"},
+	{T2R$K_CTL_TAG_ALL, TAG$K_LONGWORD, "all"},	{T2R$K_CTL_TAG_CUT, TAG$K_WORD, "cut"},
+	{T2R$K_CTL_TAG_IDENT, TAG$K_BBLOCK, "ident"},	{T2R$K_CTL_TAG_REV, TAG$K_BBLOCK, "rev"},
+	{T2R$K_CTL_TAG_ARCH, TAG$K_BBLOCK, "arch"},	{T2R$K_CTL_TAG_PID, TAG$K_LONGWORD, "pid"},
+	{T2R$K_CTL_TAG_STARTED, TAG$K_QWORD, "started"}, {T2R$K_CTL_TAG_NOW, TAG$K_QWORD, "now"},
+	{T2R$K_CTL_TAG_SETTINGS, TAG$K_BBLOCK, "settings"}, {T2R$K_CTL_TAG_CONTROL, TAG$K_BBLOCK, "control"},
+	{T2R$K_CTL_TAG_LINES, TAG$K_LONGWORD, "lines"},	{T2R$K_CTL_TAG_LISTENERS, TAG$K_LONGWORD, "listeners"},
+	{T2R$K_CTL_TAG_UP, TAG$K_LONGWORD, "up"},	{T2R$K_CTL_TAG_CONNECTIONS, TAG$K_LONGWORD, "connections"},
+	{T2R$K_CTL_TAG_LSN, TAG$K_LONGWORD, "lsn"},	{T2R$K_CTL_TAG_ADDR, TAG$K_LONGWORD, "addr"},
+	{T2R$K_CTL_TAG_PORT, TAG$K_WORD, "port"},	{T2R$K_CTL_TAG_MODE, TAG$K_WORD, "mode"},
+	{T2R$K_CTL_TAG_TARGET, TAG$K_BBLOCK, "target"},	{T2R$K_CTL_TAG_STATE, TAG$K_WORD, "state"},
+	{T2R$K_CTL_TAG_CONNLM, TAG$K_LONGWORD, "connlm"}, {T2R$K_CTL_TAG_IDLETMO, TAG$K_LONGWORD, "idletmo"},
+	{T2R$K_CTL_TAG_SESSIONS, TAG$K_LONGWORD, "sessions"}, {T2R$K_CTL_TAG_ACCEPTED, TAG$K_LONGWORD, "accepted"},
+	{T2R$K_CTL_TAG_REJECTED, TAG$K_LONGWORD, "rejected"}, {T2R$K_CTL_TAG_LINE, TAG$K_LONGWORD, "line"},
+	{T2R$K_CTL_TAG_DEVICE, TAG$K_BBLOCK, "device"},	{T2R$K_CTL_TAG_BAUD, TAG$K_LONGWORD, "baud"},
+	{T2R$K_CTL_TAG_DATABITS, TAG$K_WORD, "databits"}, {T2R$K_CTL_TAG_PARITY, TAG$K_WORD, "parity"},
+	{T2R$K_CTL_TAG_STOPBITS, TAG$K_WORD, "stopbits"}, {T2R$K_CTL_TAG_IOTMO, TAG$K_LONGWORD, "iotmo"},
+	{T2R$K_CTL_TAG_LATEGD, TAG$K_LONGWORD, "lategd"}, {T2R$K_CTL_TAG_RS485, TAG$K_WORD, "rs485"},
+	{T2R$K_CTL_TAG_ADDTS, TAG$K_WORD, "addts"},	{T2R$K_CTL_TAG_ID, TAG$K_LONGWORD, "id"},
+	{T2R$K_CTL_TAG_SD, TAG$K_LONGWORD, "sd"},	{T2R$K_CTL_TAG_SINCE, TAG$K_QWORD, "since"},
+	{T2R$K_CTL_TAG_RESET, TAG$K_WORD, "reset"},	{T2R$K_CTL_TAG_NREQ, TAG$K_QWORD, "nreq"},
+	{T2R$K_CTL_TAG_NANS, TAG$K_QWORD, "nans"},	{T2R$K_CTL_TAG_NERR, TAG$K_QWORD, "nerr"},
+	{T2R$K_CTL_TAG_NRX, TAG$K_QWORD, "nrx"},	{T2R$K_CTL_TAG_NTX, TAG$K_QWORD, "ntx"},
+	{T2R$K_CTL_TAG_BRKMSEC, TAG$K_LONGWORD, "brkmsec"}, {T2R$K_CTL_TAG_RELAY, TAG$K_WORD, "relay"},
+};
+
+static const char	*s_ctl_recnames [T2R$K_CTL_REC_MAX] = {
+	[T2R$K_CTL_REC_GATEWAY] = "gateway", [T2R$K_CTL_REC_LISTENER] = "listener", [T2R$K_CTL_REC_LINE] = "line",
+	[T2R$K_CTL_REC_CONN] = "connection", [T2R$K_CTL_REC_RESET] = "reset", [T2R$K_CTL_REC_CHECK] = "check" };
+
+
+
+/*
+ *   DESCRIPTION: Find a tag of the protocol by its id or by its name (a key of JSON, any case).
+ *
+ *   INPUTS:
+ *	a_tag:		A tag id, or 0 - by the name
+ *	a_name, a_len:	The name (with a_tag == 0)
+ *
+ *   RETURNS:
+ *	The definition, NULL - unknown
+ */
+static const T2R$_CTL_TAGDEF *	s_ctl_tagdef (
+		unsigned	a_tag,
+	const	char		*a_name,
+		size_t		a_len
+		)
+{
+	for (size_t i = 0; i < $ARRSZ(s_ctl_tags); i++)
+		{
+		if ( a_tag ? (s_ctl_tags[i].tag == a_tag)
+			: ((strlen(s_ctl_tags[i].name) == a_len) && !strncasecmp(s_ctl_tags[i].name, a_name, a_len)) )
+			return	&s_ctl_tags[i];
+		}
+
+	return	NULL;
+}
+
+
+
+/*
+ *   DESCRIPTION: Append to the JSON answer: text as it is, or a JSON string (quoted, escaped). Once there is no
+ *	room the answer is cut.
+ *
+ *   INPUTS:
+ *	a_ans:		An answer in JSON
+ *	a_str, a_len:	The text
+ *	a_quote:	1 - as a JSON string
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_ctl_jput (
+		T2R$_CTL_ANS	*a_ans,
+	const	char		*a_str,
+		size_t		a_len,
+		int		a_quote
+		)
+{
+size_t	l_need = a_quote ? 2 : 0, l_n;
+char	*l_p;
+
+	for (size_t i = 0; i < a_len; i++)					/* The room first: all or nothing,	*/
+		l_need += !a_quote ? 1 : ((a_str[i] == '"') || (a_str[i] == '\\')) ? 2	/* never a string cut in the middle */
+			: ((unsigned char) a_str[i] < 0x20) ? 6 : 1;
+
+	if ( (a_ans->jlen + l_need + 1) >= T2R$K_CTL_JSONSZ )
+		{
+		a_ans->cut = 1;
+		return;
+		}
+
+	l_p = a_ans->json + a_ans->jlen;
+
+	if ( a_quote )
+		*l_p++ = '"';
+
+	for (size_t i = 0; i < a_len; i++)
+		{
+		if ( a_quote && ((a_str[i] == '"') || (a_str[i] == '\\')) )
+			*l_p++ = '\\', *l_p++ = a_str[i];
+		else if ( a_quote && ((unsigned char) a_str[i] < 0x20) )
+			l_n = (size_t) snprintf(l_p, 7, "\\u%04x", (unsigned char) a_str[i]), l_p += l_n;
+		else	*l_p++ = a_str[i];
+		}
+
+	if ( a_quote )
+		*l_p++ = '"';
+
+	*l_p = '\0';
+	a_ans->jlen = (size_t) (l_p - a_ans->json);
+}
+
+
+
+/*
+ *   DESCRIPTION: Append to the envelope of a JSON answer (t2r$ctl_json()) within its room: snprintf() tells the length
+ *	it would have written, the room is what counts.
+ *
+ *   INPUTS:
+ *	a_buf, a_cap:	The answer buffer and its size
+ *	a_len:		Octets in it
+ *	a_fmt, ...:	A format and its arguments
+ *
+ *   OUTPUTS:
+ *	a_len:		Advanced by what has been written (the NUL is kept)
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_ctl_jcat (
+		char		*a_buf,
+		size_t		a_cap,
+		size_t		*a_len,
+	const	char		*a_fmt,
+		...
+		)
+{
+va_list	l_ap;
+int	l_n;
+size_t	l_room = (a_cap > *a_len) ? a_cap - *a_len : 0;
+
+	if ( l_room < 2 )
+		return;
+
+	va_start(l_ap, a_fmt);
+	l_n = vsnprintf(a_buf + *a_len, l_room, a_fmt, l_ap);
+	va_end(l_ap);
+
+	if ( l_n > 0 )
+		*a_len += $MIN((size_t) l_n, l_room - 1);
+}
+
+
+
+/*
+ *   DESCRIPTION: One field of a record as JSON: "name":value. ADDR is "a.b.c.d", PARITY - "N"/"E"/"O", a BBLOCK - a
+ *	string, a number - a number.
+ *
+ *   INPUTS:
+ *	a_ans:		An answer in JSON
+ *	a_tag, a_type:	The tag
+ *	a_val, a_valsz:	Its value (a number - in the host byte order)
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_ctl_jfield (
+		T2R$_CTL_ANS	*a_ans,
+		unsigned	a_tag,
+		unsigned	a_type,
+	const	void		*a_val,
+		unsigned	a_valsz
+		)
+{
+const T2R$_CTL_TAGDEF *l_def = s_ctl_tagdef(a_tag, NULL, 0);
+char	l_num [32];
+uint64_t l_v = 0;
+uint32_t l_l;
+uint16_t l_w;
+int	l_n;
+size_t	l_save;
+
+	if ( !l_def )
+		return;
+
+	l_save = a_ans->jlen;							/* A field is whole or not at all	*/
+
+	if ( a_ans->json[a_ans->jlen - 1] != '{' )
+		s_ctl_jput(a_ans, ",", 1, 0);
+
+	s_ctl_jput(a_ans, l_def->name, strlen(l_def->name), 1);
+	s_ctl_jput(a_ans, ":", 1, 0);
+
+	if ( a_type == TAG$K_BBLOCK )
+		s_ctl_jput(a_ans, a_val, a_valsz, 1);
+	else	{
+		if ( a_type == TAG$K_WORD )
+			memcpy(&l_w, a_val, sizeof(l_w)), l_v = l_w;
+		else if ( a_type == TAG$K_LONGWORD )
+			memcpy(&l_l, a_val, sizeof(l_l)), l_v = l_l;
+		else	memcpy(&l_v, a_val, sizeof(l_v));
+
+		if ( a_tag == T2R$K_CTL_TAG_ADDR )
+			l_n = snprintf(l_num, sizeof(l_num), "\"%u.%u.%u.%u\"", (unsigned) (l_v >> 24) & 0xff, (unsigned) (l_v >> 16) & 0xff,
+				(unsigned) (l_v >> 8) & 0xff, (unsigned) l_v & 0xff);
+		else if ( a_tag == T2R$K_CTL_TAG_PARITY )
+			l_n = snprintf(l_num, sizeof(l_num), "\"%c\"", (char) l_v);
+		else	l_n = snprintf(l_num, sizeof(l_num), "%" PRIu64, l_v);
+
+		s_ctl_jput(a_ans, l_num, (size_t) l_n, 0);
+		}
+
+	if ( a_ans->cut )							/* No "name": without its value	*/
+		{
+		a_ans->jlen = l_save;
+		a_ans->json[l_save] = '\0';
+		}
+}
 
 
 
@@ -169,6 +424,24 @@ static void	s_ctl_put (
 {
 	if ( a_ans->cut )
 		return;
+
+	if ( a_ans->json )							/* MQTT: the REC tag is s_ctl_rec()'s,	*/
+		{								/* REASON and COUNT are of the answer	*/
+		if ( a_tag == T2R$K_CTL_TAG_REASON )
+			{
+			a_ans->jreasonlen = $MIN(a_valsz, (unsigned) sizeof(a_ans->jreason));
+			memcpy(a_ans->jreason, a_val, a_ans->jreasonlen);
+			}
+		else if ( (a_tag == T2R$K_CTL_TAG_COUNT) && (a_valsz == sizeof(uint32_t)) )
+			{
+			memcpy(&a_ans->count, a_val, sizeof(uint32_t));
+			a_ans->jcount = 1;
+			}
+		else if ( (a_tag != T2R$K_CTL_TAG_REC) && a_ans->jrecs )
+			s_ctl_jfield(a_ans, a_tag, a_type, a_val, a_valsz);
+
+		return;
+		}
 
 	if ( !(1 & __tlv$put(a_ans->pdu, T2R$K_CTL_ANSSZ, a_tag, a_type, (void *) a_val, a_valsz)) )
 		a_ans->cut = 1;
@@ -228,6 +501,24 @@ static void	s_ctl_rec (
 		uint16_t	a_rec
 		)
 {
+	if ( a_ans->json )							/* MQTT: close the last record, open one */
+		{
+		if ( (a_ans->jlen + T2R$K_CTL_JSONREC) >= T2R$K_CTL_JSONSZ )
+			a_ans->cut = 1;
+
+		if ( a_ans->cut )
+			return;
+
+		const char *l_open = a_ans->jrecs ? "},{\"rec\":" : "{\"rec\":";
+		const char *l_name = ((a_rec < T2R$K_CTL_REC_MAX) && s_ctl_recnames[a_rec]) ? s_ctl_recnames[a_rec] : "?";
+
+		a_ans->jrecs++;
+		s_ctl_jput(a_ans, l_open, strlen(l_open), 0);
+		s_ctl_jput(a_ans, l_name, strlen(l_name), 1);
+
+		return;
+		}
+
 	if ( (sizeof(AVPROTO_HDR) + be32toh(a_ans->pdu->r_hdr.u_len) + 2 * T2R$K_CTL_RECMAX) > T2R$K_CTL_ANSSZ )
 		a_ans->cut = 1;
 
@@ -811,7 +1102,7 @@ struct pollfd	l_pfd;
  *	a_req, a_reqsz:	The request PDU (no arguments)
  *
  *   IMPLICIT OUTPUTS:
- *	s_ctl_restart
+ *	a_ans->restart: the caller raises the flags after the answer
  *
  *   RETURNS:
  *	STS$K_SUCCESS, or the status of the settings check
@@ -829,7 +1120,7 @@ int	l_rc;
 
 	$PUTMSG_FAO(T2R$__CTLRESTART);
 
-	s_ctl_restart = 1;							/* The flags are raised after the answer */
+	a_ans->restart = 1;							/* The flags are raised after the answer */
 
 	return	STS$K_SUCCESS;
 }
@@ -991,6 +1282,353 @@ static const T2R$_CTL_CMD	s_ctl_cmds [] = {
 
 
 /*
+ *   DESCRIPTION: Run one command, for any channel (TLV of mbus-ctl, JSON of MQTT): one at a time (the commands
+ *	were written for the single control thread).
+ *
+ *   INPUTS:
+ *	a_ans:		The answer (TLV or JSON)
+ *	a_csr:		The command code, T2R$K_CTL_CMD_*
+ *	a_req, a_reqsz:	The request PDU (its arguments)
+ *
+ *   OUTPUTS:
+ *	a_name:		The name of the command, if not NULL ("?" - unknown)
+ *
+ *   RETURNS:
+ *	The status of the command
+ */
+static int	s_ctl_exec (
+		T2R$_CTL_ANS	*a_ans,
+		unsigned	a_csr,
+		void		*a_req,
+		unsigned	a_reqsz,
+	const	char		**a_name
+		)
+{
+const T2R$_CTL_CMD *l_cmd = NULL;
+int	l_rc;
+
+	for (size_t i = 0; (i < $ARRSZ(s_ctl_cmds)) && !l_cmd; i++)
+		l_cmd = (s_ctl_cmds[i].code == a_csr) ? &s_ctl_cmds[i] : NULL;
+
+	if ( a_name )
+		*a_name = l_cmd ? l_cmd->name : "?";
+
+	if ( !l_cmd )
+		return	s_ctl_fail(a_ans, "unknown command code %u", a_csr);
+
+	$IFTRACE(g_trace, "Control request: %s, %u octets of arguments", l_cmd->name, a_reqsz - (unsigned) sizeof(AVPROTO_HDR));
+
+	pthread_mutex_lock(&s_ctl_exec_lock);
+	l_rc = l_cmd->rtn(a_ans, a_req, a_reqsz);
+	pthread_mutex_unlock(&s_ctl_exec_lock);
+
+	return	l_rc;
+}
+
+
+
+/*
+ *   DESCRIPTION: The next "key":value of a flat JSON object: a string (\" \\ \/ \n \t \r unescaped in place),
+ *	an integer, true/false/null. Nested objects and arrays are not taken.
+ *
+ *   INPUTS:
+ *	a_pp:		The position in the text (anywhere before the key: '{', ',' and blanks are skipped)
+ *	a_end:		The end of the text
+ *
+ *   OUTPUTS:
+ *	a_pp:		After the value
+ *	a_key, a_klen:	The key
+ *	a_str, a_slen:	A string value (NULL - a number)
+ *	a_num:		A number value (true - 1, false/null - 0)
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS, STS$K_WARN - the end of the object, STS$K_ERROR - not the JSON this routine takes
+ */
+static int	s_ctl_jnext (
+		char		**a_pp,
+		char		*a_end,
+		char		**a_key,
+		size_t		*a_klen,
+		char		**a_str,
+		size_t		*a_slen,
+		int64_t		*a_num
+		)
+{
+char	*l_p = *a_pp, *l_q, *l_w;
+int	l_neg = 0;
+
+	while ( (l_p < a_end) && ((*l_p == ' ') || (*l_p == '\t') || (*l_p == '\r') || (*l_p == '\n') || (*l_p == ',') || (*l_p == '{')) )
+		l_p++;
+
+	if ( (l_p >= a_end) || (*l_p == '}') || !*l_p )
+		return	*a_pp = l_p, STS$K_WARN;
+
+	if ( *l_p != '"' )
+		return	STS$K_ERROR;
+
+	for (l_q = ++l_p; (l_q < a_end) && (*l_q != '"'); l_q++) ;
+
+	if ( l_q >= a_end )
+		return	STS$K_ERROR;
+
+	*a_key = l_p;
+	*a_klen = (size_t) (l_q - l_p);
+
+	for (l_p = l_q + 1; (l_p < a_end) && ((*l_p == ' ') || (*l_p == '\t')); l_p++) ;
+
+	if ( (l_p >= a_end) || (*l_p++ != ':') )
+		return	STS$K_ERROR;
+
+	for ( ; (l_p < a_end) && ((*l_p == ' ') || (*l_p == '\t')); l_p++) ;
+
+	*a_str = NULL;
+	*a_num = 0;
+
+	if ( (l_p < a_end) && (*l_p == '"') )					/* A string: unescaped in place	*/
+		{
+		for (l_w = *a_str = ++l_p; (l_p < a_end) && (*l_p != '"'); )
+			{
+			if ( (*l_p == '\\') && ((l_p + 1) < a_end) )
+				{
+				l_p++;
+				*l_w++ = (*l_p == 'n') ? '\n' : (*l_p == 't') ? '\t' : (*l_p == 'r') ? '\r' : *l_p;
+				l_p++;
+				}
+			else	*l_w++ = *l_p++;
+			}
+
+		if ( l_p >= a_end )
+			return	STS$K_ERROR;
+
+		*a_slen = (size_t) (l_w - *a_str);
+		*a_pp = l_p + 1;
+
+		return	STS$K_SUCCESS;
+		}
+
+	if ( ((a_end - l_p) >= 4) && (!strncmp(l_p, "true", 4) || !strncmp(l_p, "null", 4)) )
+		return	*a_num = (*l_p == 't'), *a_pp = l_p + 4, STS$K_SUCCESS;
+
+	if ( ((a_end - l_p) >= 5) && !strncmp(l_p, "false", 5) )
+		return	*a_pp = l_p + 5, STS$K_SUCCESS;
+
+	if ( (l_p < a_end) && (*l_p == '-') )
+		l_neg = 1, l_p++;
+
+	if ( (l_p >= a_end) || (*l_p < '0') || (*l_p > '9') )
+		return	STS$K_ERROR;
+
+	for (int i = 0; (l_p < a_end) && (*l_p >= '0') && (*l_p <= '9'); l_p++, i++)
+		{
+		if ( i >= 18 )							/* int64_t: no overflow		*/
+			return	STS$K_ERROR;
+
+		*a_num = *a_num * 10 + (*l_p - '0');
+		}
+
+	*a_num = l_neg ? -*a_num : *a_num;
+	*a_pp = l_p;
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
+ *   DESCRIPTION: The control channel in JSON (the MQTT channel, T2R-MQTT): a request object -> the same TLV request
+ *	mbus-ctl sends -> the same command -> the answer object. A request:
+ *
+ *		{"cmd": "show connections", "req": "42", "id": 5}
+ *
+ *	"cmd" - a command by its name (SHOW GATEWAY, SHOW LINES, SHOW CONNECTIONS, RESET CONNECTIONS, RESTART
+ *	GATEWAY, SEND BREAK; any case, "_" for a space), "req" - any text, given back as it is; the other keys are
+ *	the tags of t2r_ctlproto.h by name (id, addr "a.b.c.d", port, all, line, device, brkmsec). The answer:
+ *
+ *		{"req": "42", "cmd": "SHOW CONNECTIONS", "sts": 1, "ok": true, "records": [{"rec": "connection", ...}],
+ *		 "count": 2, "cut": true, "reason": "..."}
+ *
+ *	(count, cut, reason - when there are). RESTART GATEWAY is not done here: <a_restart> tells the caller to raise
+ *	the flags when the answer is out.
+ *
+ *   INPUTS:
+ *	a_req, a_reqlen:	The request text (is changed: the strings are unescaped in place)
+ *
+ *   OUTPUTS:
+ *	a_ans, a_anslen:	The answer, NUL-terminated, malloc()-ed: the caller frees it
+ *	a_restart:		1 - RESTART GATEWAY has been accepted
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS - an answer is there (whatever the status of the command), STS$K_ERROR - no memory
+ */
+int	t2r$ctl_json (
+		char		*a_req,
+		size_t		a_reqlen,
+		char		**a_ans,
+		size_t		*a_anslen,
+		int		*a_restart
+		)
+{
+struct	{								/* The heap, not the stack (ESP32: the task of esp-mqtt) */
+	union	{
+		AVPROTO_PDU	pdu;
+		uint8_t		raw[T2R$K_CTL_REQSZ];
+		} req;
+	T2R$_CTL_ANS	ans;
+	} *l_wk;
+char	*l_p = a_req, *l_end = a_req + a_reqlen, *l_key, *l_str, l_cmdname [64], l_reqid [64] = "", l_ip [16];
+size_t	l_klen, l_slen, l_len;
+int64_t	l_num;
+int	l_rc = STS$K_SUCCESS, l_sts, l_csr = 0, l_n;
+const T2R$_CTL_TAGDEF *l_def;
+const char *l_name = "?";
+uint16_t l_w;
+uint32_t l_l;
+uint64_t l_q;
+struct in_addr	l_in;
+
+	*a_restart = 0;
+	*a_ans = NULL;
+
+	if ( !(l_wk = calloc(1, sizeof(*l_wk))) )
+		return	STS$K_ERROR;
+
+	if ( !(l_wk->ans.json = malloc(T2R$K_CTL_JSONSZ)) || !(*a_ans = malloc(T2R$K_CTL_JSONANS)) )
+		{
+		free(l_wk->ans.json);
+		free(l_wk);
+
+		return	STS$K_ERROR;
+		}
+
+	l_wk->ans.json[0] = '\0';
+	__tlv$hset(&l_wk->req.pdu, (const unsigned char *) T2R$K_CTL_MAGIC, 0, 0);
+
+	/*
+	 * The request: "cmd" -> the command code, "req" - kept, a known tag -> a TLV of the request
+	 */
+	while ( 1 & (l_sts = s_ctl_jnext(&l_p, l_end, &l_key, &l_klen, &l_str, &l_slen, &l_num)) )
+		{
+		if ( (l_klen == 3) && !strncasecmp(l_key, "req", 3) )
+			{
+			if ( l_str )
+				{
+				for (l_n = 0; (l_n < (int) l_slen) && (l_n < (int) sizeof(l_reqid) - 1); l_n++)	/* No quote, no	*/
+					l_reqid[l_n] = ((l_str[l_n] == '"') || (l_str[l_n] == '\\')	/* escape: it goes	*/
+						|| ((unsigned char) l_str[l_n] < 0x20)) ? '_' : l_str[l_n];	/* back as it is	*/
+				l_reqid[l_n] = '\0';
+				}
+			else	snprintf(l_reqid, sizeof(l_reqid), "%" PRId64, l_num);
+
+			continue;
+			}
+
+		if ( (l_klen == 3) && !strncasecmp(l_key, "cmd", 3) && l_str )
+			{
+			l_n = (int) $MIN(l_slen, sizeof(l_cmdname) - 1);
+
+			for (int i = 0; i < l_n; i++)
+				l_cmdname[i] = (l_str[i] == '_') ? ' ' : l_str[i];
+
+			l_cmdname[l_n] = '\0';
+
+			for (size_t i = 0; i < $ARRSZ(s_ctl_cmds); i++)
+				if ( !strcasecmp(s_ctl_cmds[i].name, l_cmdname) )
+					l_csr = (int) s_ctl_cmds[i].code;
+
+			if ( !l_csr )
+				l_rc = s_ctl_fail(&l_wk->ans, "unknown command <%s>", l_cmdname);
+
+			continue;
+			}
+
+		if ( !(l_def = s_ctl_tagdef(0, l_key, l_klen)) )
+			{
+			l_rc = s_ctl_fail(&l_wk->ans, "unknown argument <%.*s>", (int) l_klen, l_key);
+			continue;
+			}
+
+		if ( (l_def->tag == T2R$K_CTL_TAG_ADDR) && l_str )		/* "a.b.c.d" -> the number	*/
+			{
+			snprintf(l_ip, sizeof(l_ip), "%.*s", (int) $MIN(l_slen, sizeof(l_ip) - 1), l_str);
+
+			if ( !inet_aton(l_ip, &l_in) )
+				{
+				l_rc = s_ctl_fail(&l_wk->ans, "bad address <%s>", l_ip);
+				continue;
+				}
+
+			l_str = NULL;
+			l_num = (int64_t) ntohl(l_in.s_addr);
+			}
+
+		if ( (l_def->type == TAG$K_BBLOCK) != (l_str != NULL) )
+			{
+			l_rc = s_ctl_fail(&l_wk->ans, "<%s> must be %s", l_def->name, l_str ? "a number" : "a string");
+			continue;
+			}
+
+		if ( l_def->type == TAG$K_BBLOCK )
+			l_sts = __tlv$put(&l_wk->req.pdu, sizeof(l_wk->req), l_def->tag, TAG$K_BBLOCK, l_str, (unsigned) l_slen);
+		else if ( l_def->type == TAG$K_WORD )
+			l_w = (uint16_t) l_num, l_sts = __tlv$put(&l_wk->req.pdu, sizeof(l_wk->req), l_def->tag, TAG$K_WORD, &l_w, sizeof(l_w));
+		else if ( l_def->type == TAG$K_LONGWORD )
+			l_l = (uint32_t) l_num, l_sts = __tlv$put(&l_wk->req.pdu, sizeof(l_wk->req), l_def->tag, TAG$K_LONGWORD, &l_l, sizeof(l_l));
+		else	l_q = (uint64_t) l_num, l_sts = __tlv$put(&l_wk->req.pdu, sizeof(l_wk->req), l_def->tag, TAG$K_QWORD, &l_q, sizeof(l_q));
+
+		if ( !(1 & l_sts) )
+			l_rc = s_ctl_fail(&l_wk->ans, "the request is too long");
+		}
+
+	if ( l_sts == STS$K_ERROR )
+		l_rc = s_ctl_fail(&l_wk->ans, "not a flat JSON object");
+	else if ( (1 & l_rc) && !l_csr )
+		l_rc = s_ctl_fail(&l_wk->ans, "no \"cmd\" in the request");
+
+	if ( 1 & l_rc )
+		{
+		l_rc = s_ctl_exec(&l_wk->ans, (unsigned) l_csr, &l_wk->req.pdu, (unsigned) (sizeof(AVPROTO_HDR) + be32toh(l_wk->req.pdu.r_hdr.u_len)), &l_name);
+
+		*a_restart = (1 & l_rc) && l_wk->ans.restart;			/* Of this answer only			*/
+		}
+
+	/*
+	 * The answer object around the records, within T2R$K_CTL_JSONANS octets whatever the lengths are
+	 */
+	l_len = 0;
+	s_ctl_jcat(*a_ans, T2R$K_CTL_JSONANS, &l_len, "{\"req\":\"%s\",\"cmd\":\"%s\",\"sts\":%d,\"ok\":%s,\"records\":[", l_reqid, l_name,
+		l_rc, (1 & l_rc) ? "true" : "false");
+	s_ctl_jcat(*a_ans, T2R$K_CTL_JSONANS, &l_len, "%.*s%s]", (int) l_wk->ans.jlen, l_wk->ans.json, l_wk->ans.jrecs ? "}" : "");
+
+	if ( l_wk->ans.jcount )
+		s_ctl_jcat(*a_ans, T2R$K_CTL_JSONANS, &l_len, ",\"count\":%" PRIu32, l_wk->ans.count);
+
+	if ( l_wk->ans.cut )
+		s_ctl_jcat(*a_ans, T2R$K_CTL_JSONANS, &l_len, ",\"cut\":true");
+
+	if ( l_wk->ans.jreasonlen )
+		{
+		l_wk->ans.jlen = 0;						/* The reason through the escaping	*/
+		l_wk->ans.cut = 0;
+		s_ctl_jput(&l_wk->ans, l_wk->ans.jreason, l_wk->ans.jreasonlen, 1);
+		s_ctl_jcat(*a_ans, T2R$K_CTL_JSONANS, &l_len, ",\"reason\":%s", l_wk->ans.jlen ? l_wk->ans.json : "\"?\"");
+		}
+
+	if ( (l_len + 2) > T2R$K_CTL_JSONANS )					/* Always closed: the room is kept	*/
+		l_len = T2R$K_CTL_JSONANS - 2;
+
+	(*a_ans)[l_len++] = '}';
+	(*a_ans)[l_len] = '\0';
+
+	*a_anslen = l_len;
+	free(l_wk->ans.json);
+	free(l_wk);
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
  *   DESCRIPTION: Read exactly <a_len> octets from the client; a client which stays silent for
  *	T2R$K_CTL_TMO_MSEC is dropped.
  *
@@ -1035,11 +1673,15 @@ struct pollfd	l_pfd = {.fd = a_sd, .events = POLLIN};
  *   INPUTS:
  *	a_sd:		A connected client socket
  *
+ *   OUTPUTS:
+ *	a_restart:	1 - RESTART GATEWAY has been accepted: the caller raises the flags (after the answer)
+ *
  *   RETURNS:
  *	condition code
  */
 static int	s_ctl_serve (
-		int	a_sd
+		int	a_sd,
+		int	*a_restart
 		)
 {
 union	{
@@ -1051,7 +1693,6 @@ int	l_rc = STS$K_ERROR;
 size_t	l_off, l_total;
 ssize_t	l_sent;
 T2R$_CTL_ANS	l_ans = {0};
-const T2R$_CTL_CMD	*l_cmd = NULL;
 
 	if ( !(1 & s_ctl_recvn(a_sd, &l_req.pdu.r_hdr, sizeof(AVPROTO_HDR))) )
 		return	STS$K_WARN;
@@ -1071,22 +1712,8 @@ const T2R$_CTL_CMD	*l_cmd = NULL;
 
 	__tlv$hset(l_ans.pdu, (const unsigned char *) T2R$K_CTL_MAGIC, 0, l_seq);
 
-	for (size_t i = 0; i < $ARRSZ(s_ctl_cmds); i++)
-		{
-		if ( s_ctl_cmds[i].code == l_csr )
-			{
-			l_cmd = &s_ctl_cmds[i];
-			break;
-			}
-		}
-
-	if ( l_cmd )
-		{
-		$IFTRACE(g_trace, "Control request: %s, %u octets of arguments", l_cmd->name, l_len);
-
-		l_rc = l_cmd->rtn(&l_ans, &l_req.pdu, (unsigned) (sizeof(AVPROTO_HDR) + l_len));
-		}
-	else	l_rc = s_ctl_fail(&l_ans, "unknown command code %u", l_csr);
+	l_rc = s_ctl_exec(&l_ans, l_csr, &l_req.pdu, (unsigned) (sizeof(AVPROTO_HDR) + l_len), NULL);
+	*a_restart = (1 & l_rc) && l_ans.restart;				/* Of this answer: not of an MQTT one	*/
 
 	if ( l_ans.cut )							/* The room for it is kept by s_ctl_rec() */
 		{
@@ -1130,6 +1757,7 @@ static void *	s_ctl_thread (
 		void	*a_arg
 		)
 {
+int	l_restart;
 int	l_rc, l_sd;
 struct pollfd	l_pfd = {.fd = s_ctl_sd, .events = POLLIN};
 
@@ -1153,10 +1781,11 @@ struct pollfd	l_pfd = {.fd = s_ctl_sd, .events = POLLIN};
 			continue;
 			}
 
-		s_ctl_serve(l_sd);
+		l_restart = 0;
+		s_ctl_serve(l_sd, &l_restart);
 		close(l_sd);
 
-		if ( s_ctl_restart )
+		if ( l_restart )
 			{
 			g_restart_flag = 1;
 			g_exit_flag = 1;

@@ -106,6 +106,9 @@
 **	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - The BREAK of a line (IAC BRK of a TELNET client, SEND BREAK
 **				of the control channel): BRKSENT, BRKNODRAIN, BRKTMO, BRKLATE (the gateway), CTLBRKSENT and CTLBRKLINE
 **				(mbus-ctl) are appended; LSNBADMODE names TELNET too.
+**
+**	29-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - The request pool: POOLSTART, POOLERR are appended; the MQTT channel:
+**				MQTTSTART, MQTTCONN, MQTTDISC, MQTTERR, MQTTCMD, MQTTOFF, MQTTURI.
 **--
 */
 
@@ -264,6 +267,15 @@ $DEF_MSG(T2R, WARN,	BRKTMO,			"<!AC> --- the RAW/TELNET session has not taken SE
 $DEF_MSG(T2R, WARN,	BRKLATE,		"<!AC> --- the RAW/TELNET session has taken SEND BREAK but has not finished it in !UL msec --- see BRKSENT/BRKNODRAIN in the log") \
 $DEF_MSG(T2R, SUCCESS,	CTLBRKSENT,		"A BREAK of !UL msec has been sent to <!AD>!AZ") \
 $DEF_MSG(T2R, ERROR,	CTLBRKLINE,		"Which line? Give its device or its number (see SHOW LINES): SEND BREAK ttyUSB1, SEND BREAK 0") \
+$DEF_MSG(T2R, INFO,	POOLSTART,		"Request pool: !UL worker threads, the dispatcher holds up to !UL MODBUS sessions") \
+$DEF_MSG(T2R, ERROR,	POOLERR,		"Worker #!UL of the request pool --- cannot be started, pthread_create()->!SL") \
+$DEF_MSG(T2R, INFO,	MQTTSTART,		"MQTT: broker <!AC>, client <!AC>, topics <!AC/!AC/...>") \
+$DEF_MSG(T2R, SUCCESS,	MQTTCONN,		"MQTT: connected to <!AC>") \
+$DEF_MSG(T2R, WARN,	MQTTDISC,		"MQTT: disconnected from <!AC> (!SL) --- reconnecting") \
+$DEF_MSG(T2R, ERROR,	MQTTERR,		"MQTT: !AZ()->!SL (!AZ)") \
+$DEF_MSG(T2R, INFO,	MQTTCMD,		"MQTT: <!AZ> from <!AZ>, status !XL") \
+$DEF_MSG(T2R, WARN,	MQTTOFF,		"MQTT is not built in --- the <mqtt> settings are ignored") \
+$DEF_MSG(T2R, ERROR,	MQTTURI,		"MQTT: <!AC> --- not mqtt://host[:port]") \
 
 
 

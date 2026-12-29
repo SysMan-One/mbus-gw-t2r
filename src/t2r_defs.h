@@ -90,6 +90,13 @@
 **	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - The TELNET listener mode (T2R$K_MODE_TELNET, $T2R_RELAY()) and
 **				the BREAK of a line: T2R$K_BRK_*, .brklock, .brkcond, .brk_msec, .brk_busy, .brk_gen, .brk_sts,
 **				.relay of T2R$_SERIAL; t2r$tty_raw_relay() takes <a_telnet>, t2r$tty_send_break().
+**
+**	29-DEC-2026	CLD	V.01-05ECO03 / REV: 01.05.03 - T2R$K_MAX_LISTENERS and T2R$K_MAX_SERIALS may be given before
+**				this file (#ifndef): the ESP32 build (mbusgw-t2r-esp32) has no DRAM for 128 + 128 of them.
+**
+**	29-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - The request pool: T2R$K_WORKERS_*, <g_workers>; the network buffer,
+**				.netbuf, is in T2R$_SESSION (was on the stack of the session thread), .q_next - the queues.
+**				The MQTT channel: T2R$_MQTT, <g_mqtt>, T2R$K_MQTT_*, t2r$mqtt_start()/_stop(), t2r$ctl_json().
 **--
 */
 
@@ -133,12 +140,19 @@ enum {
 
 
 #define		T2R$SZ_BUFF	2048
+#ifndef	T2R$K_MAX_LISTENERS							/* A small target may set its own	*/
 #define		T2R$K_MAX_LISTENERS	128
+#endif
+#ifndef	T2R$K_MAX_SERIALS
 #define		T2R$K_MAX_SERIALS	128
+#endif
 #define		T2R$K_IDLETMO_DEF	60				/* Idle session timeout, seconds: <idletmo>	*/
 #define		T2R$K_IDLETMO_MIN	1
 #define		T2R$K_IDLETMO_MAX	86400
 #define		T2R$K_CONNLM_DEF	32				/* Sessions per listener: <connlm>		*/
+#define		T2R$K_WORKERS_DEF	4				/* <workers>: the threads of the request pool	*/
+#define		T2R$K_WORKERS_MIN	1
+#define		T2R$K_WORKERS_MAX	64
 #define		T2R$K_CONNLM_MIN	1
 #define		T2R$K_CONNLM_MAX	512
 #define		T2R$K_LISTEN_BACKLOG	64				/* listen() queue of not yet accepted connections */
@@ -337,8 +351,20 @@ typedef struct	t2r$__session {
 		int	sd;						/* Network socket descriptor */
 	struct sockaddr_in sk;						/* Socket address structure */
 
-		void	*netbuf_dsc;					/* A descriptor of buffer for network I/O */
+		void	*netbuf_dsc;					/* A descriptor of buffer for network I/O: &.netbuf */
 		int	datalen;					/* A size of data to be read from the network */
+
+	/*
+	 * The request pool (T2R-NET, V.01-06): a MODBUS session belongs either to the dispatcher (its socket is
+	 * polled) or to one worker (queued, or a request in work) - never to both, so the fields below and
+	 * the MODBUS state above need no lock. The buffer lives in the session: a request may come by pieces,
+	 * each piece read by another worker.
+	 */
+	struct {
+		int	sz, len;					/* As T2R$_DESC				*/
+		char	data [2 * MODBUS$SZ_MAXPDU];
+		} netbuf;
+	struct t2r$__session *q_next;					/* The work queue / the return queue	*/
 
 
 	T2R$_SERIAL	*target;
@@ -370,6 +396,7 @@ int	t2r$net_sess_count (void);
 
 int	t2r$ctl_start (const ASC *a_path);
 int	t2r$ctl_stop (void);
+int	t2r$ctl_json (char *a_req, size_t a_reqlen, char **a_ans, size_t *a_anslen, int *a_restart);
 
 
 /*
@@ -377,6 +404,29 @@ int	t2r$ctl_stop (void);
  * each test reads the memory. Defined in T2R-MAIN (g_trace - in MBUS-CTL too, for the dump macros below).
  */
 extern	volatile sig_atomic_t	g_exit_flag, g_trace;
+
+extern	int	g_workers;						/* <workers>: the threads of the request pool (T2R-NET)	*/
+
+/*
+ * The MQTT channel (T2R-MQTT, V.01-06): the <mqtt> group of the settings file
+ */
+#define		T2R$K_MQTT_KEEPALIVE_DEF	30				/* Seconds					*/
+#define		T2R$K_MQTT_STATUS_DEF		60				/* SHOW GATEWAY to <prefix>/<id>/state, seconds	*/
+#define		T2R$K_MQTT_REQMAX		1024				/* The longest command (a JSON object)		*/
+
+typedef struct	t2r_mqtt_t {
+	int	enabled;						/* The <mqtt> group is in the settings	*/
+	ASC	uri,							/* mqtt://host[:port] (ESP32: mqtts:// too)	*/
+		id,							/* The client id and the topic level	*/
+		prefix,							/* The first topic level, "t2r"		*/
+		user, pass;
+	int	keepalive, status;					/* Seconds; status 0 - no periodic state	*/
+} T2R$_MQTT;
+
+extern	T2R$_MQTT	g_mqtt;
+
+int	t2r$mqtt_start (void);
+int	t2r$mqtt_stop (void);
 
 /*
  *  Both dump macros do check <g_trace> BEFORE the call: the routines convert a whole PDU

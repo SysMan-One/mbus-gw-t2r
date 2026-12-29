@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MAIN"
-#define	__IDENT__	"V.01-05ECO02"
-#define	__REV__		"01.05.02"
+#define	__IDENT__	"V.01-06"
+#define	__REV__		"01.06.00"
 
 /*
 **++
@@ -355,6 +355,14 @@
 **	08-DEC-2026	CLD	V.01-05ECO02 / REV: 01.05.02 (package version 1.5.2) - the revision of the package: the .deb and .rpm
 **				install the GMAC TX checksum udev rule of the Rockchip boards and apply it (TheWorks 49-124); no change
 **				in this module.
+**
+**	29-DEC-2026	CLD	V.01-05ECO03 / REV: 01.05.03 (package version 1.5.3) - t2r_defs.h: T2R$K_MAX_LISTENERS and
+**				T2R$K_MAX_SERIALS may be set before it (the ESP32 build); no change in this module.
+**
+**	29-DEC-2026	CLD	V.01-06 / REV: 01.06.00 (package version 1.6.0) - The request pool of T2R-NET: <workers> (the top
+**				level of the settings file, T2R$K_WORKERS_MIN..MAX, default T2R$K_WORKERS_DEF) -> <g_workers>.
+**				The MQTT channel: the <mqtt> group (s_cfg_mqtt[], s_settings_process_mqtt()) -> <g_mqtt>;
+**				t2r$mqtt_start()/t2r$mqtt_stop() next to the control channel.
 **--
 */
 
@@ -426,6 +434,9 @@ volatile sig_atomic_t	g_exit_flag = 0,					/* Global flag 'all must to be stop'	
 	g_trace = 0;							/* A flag to produce extensible logging	*/
 
 _Static_assert (sizeof(sig_atomic_t) == sizeof(int), "OPTS$K_OPT of /TRACE stores an int into g_trace");
+
+T2R$_MQTT	g_mqtt;							/* <mqtt>: the MQTT channel (T2R-MQTT)	*/
+int	g_workers = T2R$K_WORKERS_DEF;					/* <workers>: the request pool (T2R-NET)	*/
 
 int	g_restart_flag = 0,						/* RESTART GATEWAY: re-exec after the exit	*/
 	g_check = 0;							/* /CHECK: check the settings and exit	*/
@@ -592,11 +603,28 @@ static const CFG$SCHEMA	s_cfg_listener[] =					/* An element of <listeners> */
 	{ .name = NULL }
 };
 
+static const CFG$SCHEMA	s_cfg_mqtt[] =						/* <mqtt>: the MQTT channel	*/
+{
+	{ .name = "uri",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_REQUIRED | CFG$M_LENGTH, .min = 1, .max = ASC$K_SZ - 1,
+		.help = "mqtt://host[:port]" },
+	{ .name = "id",		.type = CFG$K_TYPE_STRING,	.flags = CFG$M_LENGTH, .min = 1, .max = 64, .help = "the client id" },
+	{ .name = "prefix",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_LENGTH, .min = 1, .max = 64, .help = "the topics: <prefix>/<id>/..." },
+	{ .name = "user",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_LENGTH, .min = 0, .max = ASC$K_SZ - 1 },
+	{ .name = "password",	.type = CFG$K_TYPE_STRING,	.flags = CFG$M_LENGTH, .min = 0, .max = ASC$K_SZ - 1 },
+	{ .name = "keepalive",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = 5, .max = 3600 },
+	{ .name = "status",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = 0, .max = 86400,
+		.help = "SHOW GATEWAY to <prefix>/<id>/state every so many seconds, 0 - never" },
+	{ .name = NULL }
+};
+
 static const CFG$SCHEMA	s_cfg_serial_elem = { .type = CFG$K_TYPE_GROUP, .sub = s_cfg_serial, .check = s_cfg_chk_serial };
 static const CFG$SCHEMA	s_cfg_listener_elem = { .type = CFG$K_TYPE_GROUP, .sub = s_cfg_listener, .check = s_cfg_chk_listener };
 
 static const CFG$SCHEMA	s_cfg_settings[] =					/* The file */
 {
+	{ .name = "mqtt",	.type = CFG$K_TYPE_GROUP,	.sub = s_cfg_mqtt, .help = "the MQTT channel" },
+	{ .name = "workers",	.type = CFG$K_TYPE_INT,		.flags = CFG$M_FALLBACK | CFG$M_RANGE, .min = T2R$K_WORKERS_MIN,
+		.max = T2R$K_WORKERS_MAX, .help = "the threads of the request pool" },
 	{ .name = "listeners",	.type = CFG$K_TYPE_LIST,	.flags = CFG$M_REQUIRED | CFG$M_COUNT, .min = 1, .max = T2R$K_MAX_LISTENERS,
 		.sub = &s_cfg_listener_elem, .check = s_cfg_chk_listeners },
 	{ .name = "serials",	.type = CFG$K_TYPE_LIST,	.flags = CFG$M_REQUIRED | CFG$M_COUNT, .min = 1, .max = T2R$K_MAX_SERIALS,
@@ -1502,6 +1530,84 @@ T2R$_LISTENER	*l_listener;
 
 
 /*
+ *   DESCRIPTION: A string of the <mqtt> group into an ASC (cut to ASC$K_SZ - 1), or the default when it is absent.
+ *
+ *   INPUTS:
+ *	a_base, a_path:	The group and the name of the setting
+ *	a_def:		The default
+ *
+ *   OUTPUTS:
+ *	a_dst:		The value
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_mqtt_str (
+		CFG$NODE	*a_base,
+	const	char		*a_path,
+		ASC		*a_dst,
+	const	char		*a_def
+		)
+{
+const char *l_str = NULL;
+uint32_t l_len = 0;
+
+	if ( !(1 & cfg$get_string(a_base, a_path, &l_str, &l_len)) || !l_str )
+		{
+		__util$str2asc(a_def, a_dst);
+		return;
+		}
+
+	a_dst->len = (unsigned char) $MIN(l_len, ASC$K_SZ - 1);
+	memcpy(a_dst->sts, l_str, a_dst->len);
+	a_dst->sts[a_dst->len] = '\0';
+}
+
+/*
+ *   DESCRIPTION: The <mqtt> group (validated by s_cfg_mqtt[]): the MQTT channel is on when it is there. The
+ *	defaults: <id> - the host name, <prefix> - "t2r", <keepalive>, <status> - T2R$K_MQTT_*_DEF.
+ *
+ *   INPUTS:
+ *	a_root:		The root of the settings
+ *
+ *   IMPLICIT OUTPUTS:
+ *	g_mqtt
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS
+ */
+static int	s_settings_process_mqtt (
+		CFG$NODE	*a_root
+		)
+{
+CFG$NODE *l_mqtt;
+char	l_host [64] = "t2r";
+int32_t	l_int;
+
+	if ( !(1 & cfg$lookup(a_root, "mqtt", &l_mqtt)) )
+		return	g_mqtt.enabled = 0, STS$K_SUCCESS;
+
+	if ( gethostname(l_host, sizeof(l_host) - 1) || !*l_host )
+		strcpy(l_host, "t2r");
+
+	l_host[sizeof(l_host) - 1] = '\0';
+
+	g_mqtt.enabled = 1;
+	s_mqtt_str(l_mqtt, "uri", &g_mqtt.uri, "");
+	s_mqtt_str(l_mqtt, "id", &g_mqtt.id, l_host);
+	s_mqtt_str(l_mqtt, "prefix", &g_mqtt.prefix, "t2r");
+	s_mqtt_str(l_mqtt, "user", &g_mqtt.user, "");
+	s_mqtt_str(l_mqtt, "password", &g_mqtt.pass, "");
+
+	g_mqtt.keepalive = (1 & cfg$get_int(l_mqtt, "keepalive", &l_int)) ? l_int : T2R$K_MQTT_KEEPALIVE_DEF;
+	g_mqtt.status = (1 & cfg$get_int(l_mqtt, "status", &l_int)) ? l_int : T2R$K_MQTT_STATUS_DEF;
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
  *   DESCRIPTION: Load the settings file by yaLIBCFG (names regardless of case), validate the whole
  *	tree by s_cfg_settings[] - every problem is put out with its file, line and column (CFG-E-...),
  *	a single one refuses the file (CFGREJECT) - and take its sections: <serials> first (the
@@ -1524,6 +1630,7 @@ static int	s_settings_load_n_parse (
 CFG$TREE *l_tree = NULL;
 CFG$NODE *l_root;
 uint32_t l_nerr = 0, l_nwarn = 0;
+int32_t	l_workers;
 unsigned l_rc;
 
 	cfg$inimsg();								/* The texts of CFG-x-... ; a repeated call is harmless */
@@ -1559,6 +1666,13 @@ unsigned l_rc;
 
 	if ( (1 & cfg$diagcount(l_tree, NULL, &l_nwarn)) && l_nwarn )
 		$PUTMSG_FAO(T2R$__CFGDEFAULTS, a_settings_conf, l_nwarn);
+
+	if ( !(1 & cfg$get_int(l_root, "workers", &l_workers)) )			/* Absent, or bad: the default */
+		l_workers = T2R$K_WORKERS_DEF;
+
+	g_workers = l_workers;
+
+	s_settings_process_mqtt (l_root);
 
 	if ( 1 & (l_rc = s_settings_process_serials (l_root)) )
 		l_rc = s_settings_process_listeners (l_root);
@@ -1868,10 +1982,12 @@ int l_rc = 0;
 	if ( (1 & (l_rc = t2r$net_start_listeners ())) )
 		{
 		t2r$ctl_start (&g_ctlsock);					/* A failure is not fatal: no control only */
+		t2r$mqtt_start ();						/* The same: no MQTT channel only	*/
 
 		while ( !g_exit_flag )						/* sleep() cut by a signal: the flag is checked at once */
 			sleep(3);
 
+		t2r$mqtt_stop ();
 		t2r$ctl_stop ();
 
 		if ( g_restart_flag )
