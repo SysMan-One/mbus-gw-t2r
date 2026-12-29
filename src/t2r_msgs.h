@@ -267,7 +267,7 @@ $DEF_MSG(T2R, WARN,	BRKTMO,			"<!AC> --- the RAW/TELNET session has not taken SE
 $DEF_MSG(T2R, WARN,	BRKLATE,		"<!AC> --- the RAW/TELNET session has taken SEND BREAK but has not finished it in !UL msec --- see BRKSENT/BRKNODRAIN in the log") \
 $DEF_MSG(T2R, SUCCESS,	CTLBRKSENT,		"A BREAK of !UL msec has been sent to <!AD>!AZ") \
 $DEF_MSG(T2R, ERROR,	CTLBRKLINE,		"Which line? Give its device or its number (see SHOW LINES): SEND BREAK ttyUSB1, SEND BREAK 0") \
-$DEF_MSG(T2R, INFO,	POOLSTART,		"Request pool: !UL worker threads, the dispatcher holds up to !UL MODBUS sessions") \
+$DEF_MSG(T2R, INFO,	POOLSTART,		"Request pool: !UL network workers, a thread and a queue for each of !UL serial lines, the dispatcher holds up to !UL MODBUS sessions") \
 $DEF_MSG(T2R, ERROR,	POOLERR,		"Worker #!UL of the request pool --- cannot be started, pthread_create()->!SL") \
 $DEF_MSG(T2R, INFO,	MQTTSTART,		"MQTT: broker <!AC>, client <!AC>, topics <!AC/!AC/...>") \
 $DEF_MSG(T2R, SUCCESS,	MQTTCONN,		"MQTT: connected to <!AC>") \

@@ -81,19 +81,28 @@ def main():
     ap.add_argument('--clients', type=int, default=8)
     ap.add_argument('--requests', type=int, default=25)
     ap.add_argument('--port', type=int, default=15502)
+    ap.add_argument('--dead', type=int, default=0, help='clients of a second line whose slave never answers (iotmo 1000)')
+    ap.add_argument('--max-sec', type=float, default=0, help='fail when the healthy clients take longer')
+    ap.add_argument('--abandon', type=int, default=0, help='clients of the dead line which send a request and close at once:'
+                    ' their requests must not be run on the line (at most 2 NOANSWER in the log)')
     a = ap.parse_args()
+    if a.abandon and a.dead:
+        ap.error('--abandon counts NOANSWER of the dead line: not with --dead')
 
     mfd, sfd = pty.openpty()
     tty.setraw(mfd)
     sname = os.ttyname(sfd)
+    dmfd, dsfd = pty.openpty(); tty.setraw(dmfd); dname = os.ttyname(dsfd)	# The dead line: nobody answers
     stop = threading.Event()
     threading.Thread(target=slave, args=(mfd, stop), daemon=True).start()
 
     d = tempfile.mkdtemp(prefix='t2rpool-', dir=os.environ.get('TMPDIR'))
     conf = os.path.join(d, 'settings.conf')
     open(conf, 'w').write(f'''workers = {a.workers};
-listeners = ( {{ bind = "TCP:127.0.0.1:{a.port}"; connlm = {a.clients + 2}; idletmo = 30; target = "{sname}"; }} );
-serials = ( {{ device = "{sname}"; chars = "115200, 8, N, 1"; iotmo = 1000; }} );
+listeners = ( {{ bind = "TCP:127.0.0.1:{a.port}"; connlm = {a.clients + 2}; idletmo = 30; target = "{sname}"; }},
+	{{ bind = "TCP:127.0.0.1:{a.port + 1}"; connlm = {a.dead + 2}; idletmo = 30; target = "{dname}"; }} );
+serials = ( {{ device = "{sname}"; chars = "115200, 8, N, 1"; iotmo = 1000; }},
+	{{ device = "{dname}"; chars = "115200, 8, N, 1"; iotmo = 1000; lategd = 100; }} );
 ''')
     log = open(os.path.join(d, 'gw.log'), 'w')
     gw = subprocess.Popen([a.gateway, f'/settings={conf}', '/control=NONE'], stdout=log, stderr=subprocess.STDOUT)
@@ -106,13 +115,59 @@ serials = ( {{ device = "{sname}"; chars = "115200, 8, N, 1"; iotmo = 1000; }} )
         # a client which goes away in the middle of a request: the session must end, the pool must live on
         s = socket.create_connection(('127.0.0.1', a.port)); s.sendall(b'\x00\x01\x00\x00\x00'); s.close()
 
+        stopdead = threading.Event()
+        def dead_client(cid):
+            try:
+                s = socket.create_connection(('127.0.0.1', a.port + 1), timeout=30)
+                i = 0
+                while not stopdead.is_set():
+                    xfer(s, i & 0xFFFF, struct.pack('>BHH', 3, 0, 1)); i += 1
+                s.close()
+            except Exception:
+                pass
+        dth = [threading.Thread(target=dead_client, args=(c,), daemon=True) for c in range(a.dead)]
+        [t.start() for t in dth]
+        if a.dead:
+            time.sleep(1.5)							# the dead line has its queue full now
+
         errs = []
+        if a.abandon:
+            for c in range(a.abandon):
+                s = socket.create_connection(('127.0.0.1', a.port + 1))
+                s.sendall(struct.pack('>HHHBBHH', c, 0, 6, 1, 3, 0, 1))
+                time.sleep(0.05)
+                s.close()
+            time.sleep(a.abandon * 0.3 + 2)
+            log.flush()
+            nans = open(os.path.join(d, 'gw.log')).read().count('NOANSWER')
+            print(f'{a.abandon} abandoned requests of the dead line: {nans} run on the line (NOANSWER)')
+            if nans > 2:
+                errs.append(f'abandoned requests run on the line: {nans}')
+
         t0 = time.time()
         th = [threading.Thread(target=client, args=(a.port, c, a.requests, errs)) for c in range(a.clients)]
         [t.start() for t in th]; [t.join(60) for t in th]
         dt = time.time() - t0
         n = a.clients * a.requests
-        print(f'{n} requests by {a.clients} clients, {a.workers} workers: {dt:.2f} s, {len(errs)} errors')
+        # A half-closed client (shutdown(SHUT_WR) right after its request) on the healthy line gets its answer while
+        # others keep the line busy: a FIN counts only after T2R$K_LOCK_SLICE_MSEC of a wait in the queue
+        busy = [threading.Thread(target=client, args=(a.port, 100 + c, 10, errs)) for c in range(4)]
+        [t.start() for t in busy]
+        try:
+            h = socket.create_connection(('127.0.0.1', a.port), timeout=10)
+            h.sendall(struct.pack('>HHHBBHH', 77, 0, 6, 1, 3, 5, 1)); h.shutdown(socket.SHUT_WR)
+            r = h.recv(64); h.close()
+            if r[7:] != bytes([3, 2]) + struct.pack('>H', REGS[5]):
+                errs.append(f'half-closed client: {r.hex()}')
+        except Exception as e:
+            errs.append(f'half-closed client: {e!r}')
+        [t.join(60) for t in busy]
+
+        stopdead.set()
+        print(f'{n} requests by {a.clients} clients, {a.workers} workers' + (f', {a.dead} clients of a dead line' if a.dead else '')
+              + f': {dt:.2f} s, {len(errs)} errors')
+        if a.max_sec and dt > a.max_sec:
+            errs.append(f'too slow: {dt:.2f} s > {a.max_sec} s')
         for e in errs[:10]:
             print('  ', e)
         return 1 if errs or gw.poll() is not None else 0

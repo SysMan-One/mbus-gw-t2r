@@ -135,6 +135,13 @@
 **				A worker waits for its line: clients of a slow (or dead) line can hold all the workers, the other
 **				lines wait meanwhile - <workers> above the lines in use at once. recv() never blocks (MSG_DONTWAIT).
 **				At the exit the dispatcher ends every MODBUS session (RESTART: the session count comes to 0).
+**
+**	29-DEC-2026	CLD	V.01-06 (cont.) - The queue of a line: a worker of the pool does the network only (s_net_netio():
+**				a part of a request, the rest of an answer) and puts a whole request into the queue of its line;
+**				the thread of the line (s_net_line(), one per line of a MODBUS listener) runs the requests one by
+**				one (s_net_exec()) and sends the answer. A slow or dead line holds only its own queue. The request
+**				of a client which has gone while it was queued is dropped by the rule of the wait for the line
+**				lock (V.01-01ECO01): an RST or a hangup always, a FIN after T2R$K_LOCK_SLICE_MSEC of the wait.
 **--
 */
 
@@ -553,17 +560,23 @@ T2R$_LISTENER	*l_listener = a_session->listener;
 /*
  * The request pool (V.01-06). A MODBUS session has no thread of its own: the dispatcher (s_net_listener())
  * polls the sockets of the idle sessions, a session with an event goes to the work queue, one of <g_workers>
- * worker threads (s_net_worker()) takes it, does what can be done without waiting for the network - reads what
- * has come, runs a whole request on the line, sends the answer - and gives it back to the dispatcher (the
- * return queue + a write to the eventfd s_evfd, which the dispatcher polls too). A session is owned by one of
- * them at a time: its MODBUS state and buffer need no lock. A RAW/TELNET session keeps a thread of its own
+ * worker threads (s_net_worker()) takes it and does the network part without waiting - reads what has come,
+ * sends the rest of an answer. A whole request goes to the queue of its line: the thread of the line (s_net_line())
+ * runs it on the line and sends the answer. Then the session goes back to the dispatcher (the return queue + a
+ * write to the eventfd s_evfd, which the dispatcher polls too). A session is owned by one of them at a time: its
+ * MODBUS state and buffer need no lock. A RAW/TELNET session keeps a thread of its own
  * (s_net_relay()): its relay waits for the line and the client at once.
  */
-typedef struct	t2r_workbuf_t {						/* A worker's RTU request and answer: the heap,	*/
+typedef struct	t2r_workbuf_t {						/* A line thread's RTU request and answer: the heap,	*/
 	struct { int sz, len; char data [2 * MODBUS$SZ_MAXPDU]; } req, resp;	/* not its stack (ESP32: small stacks)	*/
 } T2R$_WORKBUF;
 
-static pthread_mutex_t	s_pool_lock = PTHREAD_MUTEX_INITIALIZER;		/* The two queues			*/
+typedef struct	t2r_linearg_t {						/* The argument of the thread of a line	*/
+	T2R$_SERIAL	*serial;
+	T2R$_WORKBUF	wb;
+} T2R$_LINEARG;
+
+static pthread_mutex_t	s_pool_lock = PTHREAD_MUTEX_INITIALIZER;		/* The work, line and return queues	*/
 static pthread_cond_t	s_pool_cond = PTHREAD_COND_INITIALIZER;			/* A job is in the work queue		*/
 static T2R$_SESSION	*s_jobq_head, *s_jobq_tail;				/* Dispatcher -> workers, FIFO		*/
 static T2R$_SESSION	*s_retq_head;						/* Workers -> dispatcher		*/
@@ -580,7 +593,7 @@ static struct pollfd	*s_pfd_all;						/* The eventfd, the listeners, the session
 /*
  *   DESCRIPTION: The end of a session: NETDISCN, out of the registry (BEFORE close(), see t2r$net_sess_walk()),
  *	close() of the socket, the <connlm> slot of the listener is free, the context is freed. Is called by the
- *	owner of the session: the dispatcher, a worker, or the relay thread.
+ *	owner of the session: the dispatcher, a worker, a line thread, or the relay thread.
  *
  *   INPUTS:
  *	a_session:	A session context
@@ -669,36 +682,66 @@ int	l_rc;
 
 
 /*
- *   DESCRIPTION: Serve one event of a MODBUS session, for a worker: no wait for the network at all. In READY or
- *	PDU_RECV - one recv() of what has come; a whole MBAP request is converted to RTU, run on the line
- *	(t2r$tty_exec_req(): the only wait, for the line), the answer is converted back and sent without blocking.
- *	A part of a request, or a part of an answer still to be sent (EAGAIN), goes back to the dispatcher with
- *	its state: the next event continues it, by this or another worker. The MODBUS logic is that of the
- *	session thread of V.01-05.
+ *   DESCRIPTION: Send (the rest of) the answer of a session without blocking; a whole answer ends the exchange:
+ *	READY, <idletmo> from now.
+ *
+ *   INPUTS:
+ *	a_session:	A session in PDU_XMIT: .netbuf - the MBAP answer, .datalen - octets already sent
+ *
+ *   OUTPUTS:
+ *	a_session:	.datalen, .state, .lastio_ts, .nans
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS	- sent, or a part is left (EAGAIN: the rest on POLLOUT, by the dispatcher)
+ *	other		- the session is to be ended (s_net_mbap_tx())
+ */
+static int	s_net_xmit (
+		T2R$_SESSION	*a_session
+		)
+{
+int	l_rc;
+T2R$_DESC *l_netbuf_dsc = (T2R$_DESC *) &a_session->netbuf;
+
+	if ( (a_session->datalen != l_netbuf_dsc->len) && !(1 & (l_rc = s_net_mbap_tx (a_session))) )
+		return	l_rc;
+
+	if ( a_session->datalen != l_netbuf_dsc->len )				/* EAGAIN: the rest on POLLOUT	*/
+		return	STS$K_SUCCESS;
+
+	$MBAP_PRINT("Sent", l_netbuf_dsc->data, l_netbuf_dsc->len);
+
+	a_session->nans++;
+	a_session->state = T2R$K_STATE_READY;
+	a_session->datalen = l_netbuf_dsc->len = 0;
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &a_session->lastio_ts);		/* <idletmo> from the answer	*/
+
+	return	STS$K_SUCCESS;
+}
+
+
+
+/*
+ *   DESCRIPTION: Serve one network event of a MODBUS session, for a worker of the pool: never a wait. In READY or
+ *	PDU_RECV - one recv() of what has come; a whole MBAP request is for the queue of the line (PDU_ENQD). In PDU_XMIT
+ *	(POLLOUT) - the rest of the answer. A part of a request or of an answer goes back to the dispatcher with its
+ *	state. The line is never waited for here: a slow line holds only its own queue (s_net_line()).
  *
  *   INPUTS:
  *	a_session:	A session context with an event: POLLIN (READY, PDU_RECV) or POLLOUT (PDU_XMIT)
- *	a_wb:		The buffers of the worker for the RTU request and answer (off its stack)
  *
  *   OUTPUTS:
  *	a_session:	.state, .netbuf, .datalen, .lastio_ts, the counters
  *
  *   RETURNS:
+ *	T2R$__FULLMBAP	- a whole request: to the queue of the line
  *	STS$K_SUCCESS	- the session goes on: give it back to the dispatcher
  *	other		- the session is to be ended (a peer close, an error; signalled)
  */
-static int	s_net_serve (
-		T2R$_SESSION	*a_session,
-		T2R$_WORKBUF	*a_wb
+static int	s_net_netio (
+		T2R$_SESSION	*a_session
 		)
 {
-int	l_rc = STS$K_SUCCESS;
-T2R$_DESC *l_netbuf_dsc = (T2R$_DESC *) &a_session->netbuf;
-T2R$_SERIAL *l_serial = a_session->target;
-uint8_t	l_excode;
-
-	a_wb->req.sz = a_wb->resp.sz = sizeof(a_wb->req.data);
-	a_wb->req.len = a_wb->resp.len = 0;
+int	l_rc;
 
 	switch ( a_session->state )
 		{
@@ -715,66 +758,211 @@ uint8_t	l_excode;
 				return	l_rc;					/* A part has come, or an error	*/
 				}
 
-			$MBAP_PRINT("Rcvd", l_netbuf_dsc->data, l_netbuf_dsc->len);
+			$MBAP_PRINT("Rcvd", a_session->netbuf.data, a_session->netbuf.len);
 
 			a_session->nreq++;
 			a_session->state = T2R$K_STATE_PDU_ENQD;
 
-			if ( !(1 & (l_rc = t2r$mbap_2_rtu_pdu ((void *) l_netbuf_dsc, (void *) &a_wb->req)) ) )
-				return	a_session->nerr++, l_rc;
+			return	T2R$__FULLMBAP;
 
-			if ( !(1 & (l_rc = t2r$tty_exec_req (l_serial, a_session->sd, (void *) &a_wb->req, (void *) &a_wb->resp, &l_excode))) )
-				{
-				if ( l_rc != STS$K_WARN )				/* WARN: the client has gone, nothing to count */
-					a_session->nerr++;
-
-				return	l_rc;
-				}
-
-			if ( l_excode )
-				a_session->nerr++;					/* An exception answer is an error too */
-
-			if ( l_excode && (l_excode != MODBUS$K_EXCEPTION_GW_NO_PATH) )
-				$PUTMSG_FAO(T2R$__REQFAIL, a_session->sd, l_excode, l_excode);
-
-			if ( !(1 & (l_rc = t2r$rtu_pdu_2_mbap ((void *) &a_wb->resp, (void *) l_netbuf_dsc)) ) )
-				return	l_rc;
-
-			a_session->datalen = 0;					/* Set "sent octets" to zero */
-			a_session->state = T2R$K_STATE_PDU_XMIT;
-			$MBAP_PRINT("Sending", l_netbuf_dsc->data, l_netbuf_dsc->len);
-
-			/* FALLTHRU */						/* Try to send the answer immediately */
 		case	T2R$K_STATE_PDU_XMIT:
-			if ( (a_session->datalen != l_netbuf_dsc->len) && !(1 & (l_rc = s_net_mbap_tx (a_session))) )
-				return	l_rc;
-
-			if ( a_session->datalen != l_netbuf_dsc->len )		/* EAGAIN: the rest on POLLOUT	*/
-				return	STS$K_SUCCESS;
-
-			$MBAP_PRINT("Sent", l_netbuf_dsc->data, l_netbuf_dsc->len);
-
-			a_session->nans++;
-			a_session->state = T2R$K_STATE_READY;
-			a_session->datalen = l_netbuf_dsc->len = 0;
-			clock_gettime(CLOCK_MONOTONIC_COARSE, &a_session->lastio_ts);	/* <idletmo> from the answer */
-
-			return	STS$K_SUCCESS;
+			return	s_net_xmit (a_session);
 
 		default:
-			return	$PUTMSG_FAO(T2R$__SYSERR, "s_net_serve(state)", a_session->state, 0);
+			return	$PUTMSG_FAO(T2R$__SYSERR, "s_net_netio(state)", a_session->state, 0);
 		}
 }
 
 
 
 /*
- *   DESCRIPTION: A worker of the request pool: takes a session from the work queue, serves its event
- *	(s_net_serve()), gives it back to the dispatcher or ends it. The loop ends on <g_exit_flag> (checked
+ *   DESCRIPTION: Run the request of a session on its line, for the thread of the line: MBAP -> RTU, t2r$tty_exec_req()
+ *	(the wait for the line and its answer), RTU -> MBAP, then the answer is sent without blocking (the rest, if any,
+ *	on POLLOUT by the dispatcher and a worker). The MODBUS logic of an exchange is that of V.01-05.
+ *
+ *   INPUTS:
+ *	a_session:	A session in PDU_ENQD: .netbuf - a whole MBAP request
+ *	a_wb:		The buffers of the line thread for the RTU request and answer
+ *
+ *   OUTPUTS:
+ *	a_session:	.state, .netbuf, .datalen, .lastio_ts, the counters
+ *
+ *   RETURNS:
+ *	STS$K_SUCCESS	- the session goes on: give it back to the dispatcher
+ *	other		- the session is to be ended (the client has gone, an error; signalled)
+ */
+static int	s_net_exec (
+		T2R$_SESSION	*a_session,
+		T2R$_WORKBUF	*a_wb
+		)
+{
+int	l_rc;
+T2R$_DESC *l_netbuf_dsc = (T2R$_DESC *) &a_session->netbuf;
+uint8_t	l_excode, l_octet;
+struct pollfd	l_pfd = {.fd = a_session->sd, .events = POLLIN};
+struct timespec	l_now;
+int64_t	l_waited;
+
+	/*
+	 * A client which has gone while its request was in the queue is not served - the line is not used for an answer
+	 * nobody will read, the session ends and frees its <connlm> slot. The rule of the wait for the line lock
+	 * (s_tty_peer_gone() of T2R-TTY, V.01-01ECO01): an RST or a hangup always; a FIN only after a wait of
+	 * T2R$K_LOCK_SLICE_MSEC at least - a half-closed client which waits for its answer on a quick line gets it.
+	 */
+	clock_gettime(CLOCK_MONOTONIC, &l_now);
+	l_waited = ((int64_t) l_now.tv_sec - a_session->lq_ts.tv_sec) * 1000LL + (l_now.tv_nsec - a_session->lq_ts.tv_nsec) / 1000000L;
+
+	if ( (0 < poll(&l_pfd, 1, 0)) && ((l_pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+		|| (!(l_rc = (int) recv(a_session->sd, &l_octet, sizeof(l_octet), MSG_PEEK | MSG_DONTWAIT)) && (l_waited >= T2R$K_LOCK_SLICE_MSEC))
+		|| ((0 > l_rc) && (errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR))) )
+		return	$PUTMSG_FAO(T2R$__PEERCLOSE, a_session->sd), STS$K_WARN;
+
+	a_wb->req.sz = a_wb->resp.sz = sizeof(a_wb->req.data);
+	a_wb->req.len = a_wb->resp.len = 0;
+
+	if ( !(1 & (l_rc = t2r$mbap_2_rtu_pdu ((void *) l_netbuf_dsc, (void *) &a_wb->req)) ) )
+		return	a_session->nerr++, l_rc;
+
+	if ( !(1 & (l_rc = t2r$tty_exec_req (a_session->target, a_session->sd, (void *) &a_wb->req, (void *) &a_wb->resp, &l_excode))) )
+		{
+		if ( l_rc != STS$K_WARN )						/* WARN: the client has gone, nothing to count */
+			a_session->nerr++;
+
+		return	l_rc;
+		}
+
+	if ( l_excode )
+		a_session->nerr++;							/* An exception answer is an error too */
+
+	if ( l_excode && (l_excode != MODBUS$K_EXCEPTION_GW_NO_PATH) )
+		$PUTMSG_FAO(T2R$__REQFAIL, a_session->sd, l_excode, l_excode);
+
+	if ( !(1 & (l_rc = t2r$rtu_pdu_2_mbap ((void *) &a_wb->resp, (void *) l_netbuf_dsc)) ) )
+		return	l_rc;
+
+	a_session->datalen = 0;							/* Set "sent octets" to zero */
+	a_session->state = T2R$K_STATE_PDU_XMIT;
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &a_session->lastio_ts);		/* T2R$K_NET_TMO_SEC for the rest from now */
+	$MBAP_PRINT("Sending", l_netbuf_dsc->data, l_netbuf_dsc->len);
+
+	return	s_net_xmit (a_session);						/* Try to send the answer at once */
+}
+
+
+
+/*
+ *   DESCRIPTION: Put a session with a whole request into the queue of its line and wake the thread of the line.
+ *
+ *   INPUTS:
+ *	a_session:	A session in PDU_ENQD, owned by the caller
+ *
+ *   IMPLICIT OUTPUTS:
+ *	a_session->target->lq_head, .lq_tail
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_net_line_enqueue (
+		T2R$_SESSION	*a_session
+		)
+{
+T2R$_SERIAL *l_serial = a_session->target;
+
+	a_session->q_next = NULL;
+
+	pthread_mutex_lock(&s_pool_lock);
+
+	if ( s_pool_closed )							/* The exit: nobody serves it any more	*/
+		{
+		pthread_mutex_unlock(&s_pool_lock);
+		s_net_sess_end (a_session);
+
+		return;
+		}
+
+	clock_gettime(CLOCK_MONOTONIC, &a_session->lq_ts);			/* The wait for the line from now	*/
+
+	if ( l_serial->lq_tail )
+		l_serial->lq_tail->q_next = a_session;
+	else	l_serial->lq_head = a_session;
+
+	l_serial->lq_tail = a_session;
+
+	pthread_cond_signal(&l_serial->lq_cond);
+	pthread_mutex_unlock(&s_pool_lock);
+}
+
+
+
+/*
+ *   DESCRIPTION: The thread of a serial line: takes the sessions of its queue one by one (FIFO: the clients of the
+ *	line take turns), runs their requests on the line (s_net_exec()), gives them back to the dispatcher or ends
+ *	them. The loop ends on <g_exit_flag> (checked every T2R$K_CHECK_MSEC while the queue is empty).
+ *
+ *   INPUTS:
+ *	a_arg:		T2R$_LINEARG * - the line and its RTU buffers (allocated by t2r$net_start_listeners(), freed here)
+ *
+ *   RETURNS:
+ *	NULL - is required by the pthread API only
+ */
+static void *	s_net_line (
+		void	*a_arg
+		)
+{
+T2R$_LINEARG *l_la = a_arg;
+T2R$_SERIAL *l_serial = l_la->serial;
+T2R$_SESSION *l_session;
+struct timespec	l_now_ts, l_end_ts;
+const struct timespec l_tmo_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec = (T2R$K_CHECK_MSEC % 1000) * 1000000L};
+int	l_rc;
+
+	pthread_detach(pthread_self());
+
+	while ( !g_exit_flag )
+		{
+		pthread_mutex_lock(&s_pool_lock);
+
+		if ( !l_serial->lq_head )
+			{
+			clock_gettime(CLOCK_REALTIME, &l_now_ts);			/* The condition runs by CLOCK_REALTIME */
+			__util$add_time (&l_now_ts, &l_tmo_ts, &l_end_ts);
+			pthread_cond_timedwait(&l_serial->lq_cond, &s_pool_lock, &l_end_ts);
+			}
+
+		if ( (l_session = l_serial->lq_head) )
+			{
+			if ( !(l_serial->lq_head = l_session->q_next) )
+				l_serial->lq_tail = NULL;
+			}
+
+		pthread_mutex_unlock(&s_pool_lock);
+
+		if ( !l_session )
+			continue;
+
+		if ( 1 & (l_rc = s_net_exec(l_session, &l_la->wb)) )
+			s_net_give_back (l_session);
+		else	{
+			$IFTRACE(g_trace, "[#%d] state: %d,  condition code: %#x", l_session->sd, l_session->state, l_rc);
+			s_net_sess_end (l_session);
+			}
+		}
+
+	free(l_la);
+
+	return	NULL;
+}
+
+
+
+/*
+ *   DESCRIPTION: A worker of the request pool: takes a session from the work queue, serves its network event
+ *	(s_net_netio()): a whole request goes to the queue of its line, else the session goes back to the
+ *	dispatcher - or ends. The loop ends on <g_exit_flag> (checked
  *	every T2R$K_CHECK_MSEC while the queue is empty).
  *
  *   INPUTS:
- *	a_arg:		T2R$_WORKBUF * - the buffers of the worker (allocated by t2r$net_start_listeners(), freed here)
+ *	a_arg:		Unused
  *
  *   IMPLICIT INPUTS:
  *	s_jobq_head, g_exit_flag
@@ -787,7 +975,6 @@ static void *	s_net_worker (
 		)
 {
 T2R$_SESSION *l_session;
-T2R$_WORKBUF *l_wb = a_arg;
 struct timespec	l_now_ts, l_end_ts;
 const struct timespec l_tmo_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec = (T2R$K_CHECK_MSEC % 1000) * 1000000L};
 int	l_rc;
@@ -816,15 +1003,15 @@ int	l_rc;
 		if ( !l_session )
 			continue;
 
-		if ( 1 & (l_rc = s_net_serve(l_session, l_wb)) )
+		if ( T2R$__FULLMBAP == (l_rc = s_net_netio(l_session)) )
+			s_net_line_enqueue (l_session);				/* A whole request: to its line	*/
+		else if ( 1 & l_rc )
 			s_net_give_back (l_session);
 		else	{
 			$IFTRACE(g_trace, "[#%d] state: %d,  condition code: %#x", l_session->sd, l_session->state, l_rc);
 			s_net_sess_end (l_session);
 			}
 		}
-
-	free(l_wb);
 
 	return	NULL;
 }
@@ -1184,7 +1371,8 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 
 	/*
 	 * The exit (or a persistent poll() error): every MODBUS session ends here - those of the table, of the work
-	 * queue and of the return queue; one a worker holds now is ended by it (s_net_give_back(), s_pool_closed).
+	 * queue, of the queues of the lines and of the return queue; one a worker or a line thread holds now is ended
+	 * by it (s_net_give_back(), s_net_line_enqueue(): s_pool_closed).
 	 * RESTART waits for t2r$net_sess_count() to come to 0.
 	 */
 	pthread_mutex_lock(&s_pool_lock);
@@ -1201,6 +1389,18 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 
 	for (T2R$_SESSION *l_next; l_session; l_session = l_next)
 		l_next = l_session->q_next, s_polled[s_polled_nr++] = l_session;
+
+	pthread_mutex_lock(&s_pool_lock);					/* The queues of the lines	*/
+
+	for (int i = 0; i < g_serials_nr; i++)
+		{
+		for (T2R$_SESSION *l_next, *l_s = g_serials[i].lq_head; l_s; l_s = l_next)
+			l_next = l_s->q_next, s_polled[s_polled_nr++] = l_s;
+
+		g_serials[i].lq_head = g_serials[i].lq_tail = NULL;
+		}
+
+	pthread_mutex_unlock(&s_pool_lock);
 
 	for (int i = 0; i < s_polled_nr; i++)
 		s_net_sess_end (s_polled[i]);
@@ -1287,7 +1487,7 @@ int t2r$net_stop_listeners (void)
  */
 int t2r$net_start_listeners (void)
 {
-int	l_rc = STS$K_ERROR, l_sd, l_one = 1, l_count;
+int	l_rc = STS$K_ERROR, l_sd, l_one = 1, l_count, l_lines;
 T2R$_LISTENER	*l_listener;
 const socklen_t l_slen = sizeof(struct sockaddr_in);
 pthread_t	l_tid;
@@ -1373,23 +1573,42 @@ pthread_t	l_tid;
 
 	for (int i = l_count = 0; i < g_workers; i++)
 		{
-		T2R$_WORKBUF *l_wb;
-
-		if ( !(l_wb = malloc(sizeof(T2R$_WORKBUF))) )
-			{
-			$PUTMSG_FAO(T2R$__SYSERR, "malloc(worker)", 0, errno);
-			continue;
-			}
-
-		if ( (l_rc = pthread_create(&l_tid, NULL, s_net_worker, l_wb)) )
-			$PUTMSG_FAO(T2R$__POOLERR, i, l_rc), free(l_wb);
+		if ( (l_rc = pthread_create(&l_tid, NULL, s_net_worker, NULL)) )
+			$PUTMSG_FAO(T2R$__POOLERR, i, l_rc);	/* Worker #i	*/
 		else	l_count++;
 		}
 
 	if ( !l_count )
 		return	$PUTMSG_FAO(T2R$__SYSERR, "pthread_create(worker)", l_rc, l_rc);
 
-	$PUTMSG_FAO(T2R$__POOLSTART, l_count, s_polled_max);
+	/*
+	 * A thread for every line a MODBUS listener serves: its queue, its RTU buffers. Without it the requests of the line
+	 * would wait for ever: a failure is fatal.
+	 */
+	for (int i = l_lines = 0; i < g_listeners_nr; i++)
+		{
+		T2R$_SERIAL	*l_serial = g_listeners[i].serial;
+		T2R$_LINEARG	*l_la;
+
+		if ( $T2R_RELAY(g_listeners[i].mode) || (0 > g_listeners[i].fd) || l_serial->lq_on )
+			continue;
+
+		if ( !(l_la = calloc(1, sizeof(T2R$_LINEARG))) )
+			return	$PUTMSG_FAO(T2R$__SYSERR, "calloc(line)", 0, errno);
+
+		l_la->serial = l_serial;
+
+		if ( (l_rc = pthread_cond_init(&l_serial->lq_cond, NULL)) )
+			return	free(l_la), $PUTMSG_FAO(T2R$__SYSERR, "pthread_cond_init(line)", l_rc, l_rc);
+
+		if ( (l_rc = pthread_create(&l_tid, NULL, s_net_line, l_la)) )
+			return	free(l_la), $PUTMSG_FAO(T2R$__SYSERR, "pthread_create(line)", l_rc, l_rc);
+
+		l_serial->lq_on = 1;
+		l_lines++;
+		}
+
+	$PUTMSG_FAO(T2R$__POOLSTART, l_count, l_lines, s_polled_max);
 
 	if ( (l_rc = pthread_create(&l_tid, NULL, s_net_listener, NULL)) )
 		return	$PUTMSG_FAO(T2R$__SYSERR, "pthread_create(listener)", l_rc, errno);

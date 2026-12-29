@@ -97,6 +97,9 @@
 **	29-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - The request pool: T2R$K_WORKERS_*, <g_workers>; the network buffer,
 **				.netbuf, is in T2R$_SESSION (was on the stack of the session thread), .q_next - the queues.
 **				The MQTT channel: T2R$_MQTT, <g_mqtt>, T2R$K_MQTT_*, t2r$mqtt_start()/_stop(), t2r$ctl_json().
+**
+**	29-DEC-2026	CLD	V.01-06 (cont.) - The queue of a line: .lq_head, .lq_tail, .lq_cond, .lq_on of T2R$_SERIAL;
+**				<workers> are the network threads only now, T2R$K_WORKERS_DEF 2; .lq_ts of a session.
 **--
 */
 
@@ -150,7 +153,7 @@ enum {
 #define		T2R$K_IDLETMO_MIN	1
 #define		T2R$K_IDLETMO_MAX	86400
 #define		T2R$K_CONNLM_DEF	32				/* Sessions per listener: <connlm>		*/
-#define		T2R$K_WORKERS_DEF	4				/* <workers>: the threads of the request pool	*/
+#define		T2R$K_WORKERS_DEF	2				/* <workers>: the network threads of the pool	*/
 #define		T2R$K_WORKERS_MIN	1
 #define		T2R$K_WORKERS_MAX	64
 #define		T2R$K_CONNLM_MIN	1
@@ -315,6 +318,14 @@ typedef struct	t2r$_serial {
 
 	struct termios	savedtios,
 			tios;
+
+	/*
+	 * The queue of the line (T2R-NET, V.01-06): the MODBUS sessions with a whole request wait here for the thread of
+	 * the line (s_net_line()); a slow or dead line holds only its own queue. Under s_pool_lock of T2R-NET.
+	 */
+	struct t2r$__session *lq_head, *lq_tail;
+	pthread_cond_t	lq_cond;					/* A session is in the queue		*/
+		int	lq_on;						/* The thread of the line runs		*/
 } T2R$_SERIAL;
 
 
@@ -364,7 +375,8 @@ typedef struct	t2r$__session {
 		int	sz, len;					/* As T2R$_DESC				*/
 		char	data [2 * MODBUS$SZ_MAXPDU];
 		} netbuf;
-	struct t2r$__session *q_next;					/* The work queue / the return queue	*/
+	struct t2r$__session *q_next;					/* The work, line or return queue	*/
+	struct timespec	lq_ts;						/* Put into the line queue: CLOCK_MONOTONIC	*/
 
 
 	T2R$_SERIAL	*target;
