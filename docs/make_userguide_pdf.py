@@ -113,6 +113,12 @@
 #	06-DEC-2026	CLD	Troubleshooting: a TCP client hangs on a NaPi/Rockchip board (the GMAC TX checksum) - 98-napi-gmac-txcsum.rules.
 #	07-DEC-2026	CLD	V.01-05ECO01: the version on the cover and the package names 1.5.1.
 #	08-DEC-2026	CLD	V.01-05ECO02: the packages install the GMAC TX checksum rule themselves (the troubleshooting row, EN, RU); the package names 1.5.2.
+#	29-DEC-2026	CLD	V.01-06 (December 2026 edition): the "What changed in V.01-06" note (Chapter 1), 3.5 the workers setting
+#				(the request pool, a queue per serial line), 3.6 the mqtt group, 3.7 building with MQTT, 4.4 control through MQTT
+#				with the examples, the troubleshooting rows (a slow line, the pool, MQTT), SESSFAIL for RAW/TELNET only, the codes
+#				POOLSTART, POOLERR, MQTTSTART, MQTTCONN, MQTTDISC, MQTTERR, MQTTCMD, MQTTOFF, MQTTURI; the version on the cover
+#				and the package names 1.6.0 (EN, RU).
+#				A heading is not left alone at the foot of a page (CondPageBreak); the 4.4 examples are wrapped by backslash.
 #--
 import sys
 
@@ -124,7 +130,7 @@ from reportlab.lib.enums import TA_LEFT, TA_CENTER
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph, Spacer,
-	PageBreak, Table, TableStyle, Preformatted, NextPageTemplate, KeepTogether)
+	PageBreak, CondPageBreak, Table, TableStyle, Preformatted, NextPageTemplate, KeepTogether)
 from reportlab.platypus.tableofcontents import TableOfContents
 from reportlab.graphics.shapes import Drawing, Rect, Line, String, Polygon, Group
 
@@ -143,7 +149,7 @@ pdfmetrics.registerFont(TTFont('MonoB',   FDIR + 'DejaVuSansMono-Bold.ttf'))
 PAGE_W, PAGE_H = A4
 LM, RM, TM, BM = 25*mm, 22*mm, 22*mm, 22*mm
 
-VERSION   = 'V.01-05ECO02'
+VERSION   = 'V.01-06'
 PUBDATE_EN = 'December 2026'
 PUBDATE_RU = 'Декабрь 2026'
 ORG       = 'NaPi World & StarLet Squad collaboration'
@@ -467,6 +473,8 @@ def build (a_L, a_out):
 
 	for l_ch in a_L['chapters'](fig):
 		for l_el in l_ch:
+			if isinstance(l_el, Paragraph) and l_el.style.name in ('sec', 'subsec'):
+				l_st.append(CondPageBreak(40*mm))	# no heading alone at the foot of a page
 			l_st.append(l_el)
 		l_st.append(PageBreak())
 	del l_st[-1]
@@ -575,10 +583,17 @@ def s_pack_en ():
 		 fig(dia_architecture(L), 'The data path of the gateway'),
 		 P('Several TCP clients may connect at the same time: the gateway queues them so that '
 		   'only one request at a time goes to the serial line --- an RTU line physically cannot '
-		   'carry two transactions at once.'),
+		   'carry two transactions at once. Every serial line has its own queue: a slow or dead line delays only its own clients.'),
 		 P('Several devices may share one RS-485 line. They are told apart by the <i>slave '
 		   'address</i> inside the MODBUS request itself; the gateway does not need to know '
-		   'their addresses at all.')],
+		   'their addresses at all.'),
+		 P('&bull; You may also control the gateway from afar through an MQTT broker (optional, see 3.6 and 4.4).'),
+		 P('&bull; The gateway runs on the ESP32 board WT32-ETH01 too. It is a separate project, <font face="Mono">mbusgw-t2r-esp32</font>; this guide is about the Linux version.'),
+		 H3('What changed in V.01-06'),
+		 P('&bull; <b>How the requests are served.</b> Before V.01-06 every TCP client had its own thread. Now a small pool of network threads serves all the clients (the <font face="Mono">workers</font> setting, see 3.5), and every serial line has one thread and one queue of its own. The requests of one line run one after another, in the order of arrival. A client which goes away while its request waits in the queue is dropped from the queue (see 3.5). The messages and the settings of the RAW and TELNET modes are the same as before.'),
+		 P('&bull; <b>The MQTT control channel</b> (new, optional): the same commands as <font face="Mono">mbus-ctl</font>, but over an MQTT broker, for many gateways at once (see 3.6 and 4.4). <font face="Mono">mbus-ctl</font> works as before.'),
+		 P('&bull; <b>New messages:</b> <font face="Mono">POOLSTART</font>, <font face="Mono">POOLERR</font>, <font face="Mono">MQTTSTART</font>, <font face="Mono">MQTTCONN</font>, <font face="Mono">MQTTDISC</font>, <font face="Mono">MQTTERR</font>, <font face="Mono">MQTTCMD</font>, <font face="Mono">MQTTOFF</font>, <font face="Mono">MQTTURI</font> (see 7.2). <font face="Mono">SESSFAIL</font> now happens for RAW and TELNET clients only.'),
+		 P('&bull; An old settings file works without any change.'),],
 		# --- Chapter 2 ---
 		[H1('Chapter 2.  Before You Start'),
 		 P('Walk this checklist once --- it saves an hour of guessing later.'),
@@ -602,7 +617,7 @@ def s_pack_en ():
 		# --- Chapter 3 ---
 		[H1('Chapter 3.  The Settings File'),
 		 P('The settings file has two sections: <font face="Mono">serials</font> (the serial '
-		   'lines) and <font face="Mono">listeners</font> (the TCP ports). A minimal working '
+		   'lines) and <font face="Mono">listeners</font> (the TCP ports). Two more parts are optional: the <font face="Mono">workers</font> setting (3.5) and the <font face="Mono">mqtt</font> group (3.6). A minimal working '
 		   'example:'),
 		 C('serials = (\n'
 		   '\t{\tdevice = "/dev/ttyUSB0";\n'
@@ -850,7 +865,50 @@ def s_pack_en ():
 		   'order of the data around a BREAK have been tested on a pseudo terminal.'),
 		 P('A note for all the modes: the serial input is "binary-clean" since X.00-14. The port does not change '
 		   'CR into LF and does not cut the 8th bit any more. Before, an octet 0x0D could arrive as 0x0A on a '
-		   'port with the default settings.')],
+		   'port with the default settings.'),
+		 H2('3.5.  The workers setting --- the network threads'),
+		 P('<font face="Mono">workers</font> is a single number at the top level of the file, next to <font face="Mono">serials</font> and <font face="Mono">listeners</font>:'),
+		 C('workers = 2;'),
+		 tbl(['Key', 'Required?', 'What it means', 'Allowed values'], [
+			('workers', 'no', 'How many network threads serve the MODBUS clients. Default: 2. A value out of the range is a warning (%CFG-W-RANGE): the default is taken', '1..64'),
+		 ], [28*mm, 20*mm, 85*mm, 30*mm], a_mono_cols=(0,)),
+		 P('How the gateway serves the MODBUS requests (listeners in the <font face="Mono">MODBUS</font> mode):'),
+		 P('<b>1.</b> One <b>dispatcher</b> thread watches all the TCP ports and all the connected clients.'),
+		 P('<b>2.</b> When a client sends something, one of the <font face="Mono">workers</font> network threads reads it. It does only the network work and never waits for a serial line.'),
+		 P('<b>3.</b> A whole request goes to the <b>queue of its serial line</b>. Every line used by a <font face="Mono">MODBUS</font> listener has one thread and one queue of its own. The thread takes the requests one by one, in the order of arrival (first in, first out), sends each to the line, waits for the answer and gives it back to the client.'),
+		 P('<b>4.</b> A <b>slow or dead line</b> delays only its own clients. The clients of the other lines are served as usual.'),
+		 P('<b>5.</b> A client may go away while its request waits in the queue. Then the request is dropped and the line is not used for it. The request is dropped when it comes to the head of the queue: always if the client has reset the connection (RST) or hung up; if it has only closed its side (FIN), after 0.5 second of waiting.'),
+		 P('Notes:'),
+		 P('&bull; The default <font face="Mono">2</font> is enough for most cases. Raise it if you have many clients on many lines and see that the answers come late while the serial lines are free.'),
+		 P('&bull; The threads of the gateway: <font face="Mono">workers</font>, one per serial line of the <font face="Mono">MODBUS</font> listeners, the dispatcher and some more. The <font face="Mono">RAW</font> and <font face="Mono">TELNET</font> clients keep one thread each, as before.'),
+		 P('&bull; At the start the gateway prints <font face="Mono">POOLSTART</font> (how many workers and lines). If a worker thread cannot be started you see <font face="Mono">POOLERR</font>; the gateway goes on with the workers it has.'),
+		 H2('3.6.  The mqtt group --- control through an MQTT broker (optional)'),
+		 P('If you have many gateways, you do not want to log in to every one of them. The gateway can connect to an <b>MQTT broker</b> (for example <font face="Mono">mosquitto</font>) and take the same commands as <font face="Mono">mbus-ctl</font> from there, as small JSON messages (see 4.4). Without the <font face="Mono">mqtt</font> group the channel is off, and nothing changes.'),
+		 C('mqtt = {\n\turi       = "mqtt://192.168.1.5:1883";\n\tid        = "gw-boiler-room";\n\tprefix    = "t2r";\n\tuser      = "gateway";\n\tpassword  = "secret";\n\tkeepalive = 30;\n\tstatus    = 60;\n};'),
+		 tbl(['Key', 'Required?', 'What it means', 'Allowed values'], [
+			('uri', '<b>yes</b>', 'The broker: mqtt://&lt;host&gt;[:&lt;port&gt;]. The port is 1883 if you do not write it. The Linux version has no TLS: mqtts:// and any other scheme give MQTTURI', ''),
+			('id', 'no', 'The name of this gateway in the topics and the MQTT client name. Default: the host name of the computer. It must be different for every gateway', '1..64 characters'),
+			('prefix', 'no', 'The first part of all the topics. Default: t2r', '1..64 characters'),
+			('user, password', 'no', 'The login for the broker, if it asks', ''),
+			('keepalive', 'no', 'The MQTT keepalive, in seconds. Default: 30', '5..3600'),
+			('status', 'no', 'How often (in seconds) the gateway publishes its state (SHOW GATEWAY) to the state topic. 0 --- never. Default: 60', '0..86400'),
+		 ], [25*mm, 20*mm, 88*mm, 30*mm], a_mono_cols=(0,)),
+		 P('Rules:'),
+		 P('&bull; <font face="Mono">prefix</font> and <font face="Mono">id</font> may not contain <font face="Mono">/</font>, <font face="Mono">+</font> or <font face="Mono">#</font> (they are single parts of a topic). If they do, you see <font face="Mono">MQTTERR</font> and the gateway works without MQTT.'),
+		 P('&bull; The broker does not have to be up at the start: the gateway connects when the broker appears and connects again by itself when the connection is lost. While the broker is unreachable the gateway does not queue the state publications: they are skipped until it is connected again.'),
+		 P('&bull; The password stays in the settings file in clear text. Give the file the rights <font face="Mono">0600</font>. The connection to the broker is <b>not encrypted</b> (no TLS): use it only in a network you trust. Everybody who can publish to the <font face="Mono">cmd</font> topic can reset the clients and restart the gateway, so set a password and the access rules (ACL) on the broker.'),
+		 P('&bull; A broker is needed somewhere in the network, for example <font face="Mono">sudo apt install mosquitto</font>.'),
+		 P('&bull; Your gateway must be built with MQTT (see 3.7). Otherwise you see <font face="Mono">MQTTOFF</font> and the group is ignored.'),
+		 H2('3.7.  Building the gateway with MQTT'),
+		 P('This is for those who build the gateway from the sources (the README, <i>Installation</i>). <b>The ready-made packages of 1.6.0 (<font face="Mono">.deb</font>, <font face="Mono">.rpm</font>, OpenWrt) are built without MQTT</b> (the release workflow does not install <font face="Mono">libmosquitto-dev</font>): to use MQTT, build from the sources with <font face="Mono">libmosquitto-dev</font> installed; the binary then needs <font face="Mono">libmosquitto1</font> at run time (a build without MQTT needs nothing beyond libc). The MQTT channel uses the library <b>libmosquitto</b>:'),
+		 C('$ sudo apt install libmosquitto-dev      # to build (Debian, Ubuntu)\n$ sudo apt install libmosquitto1         # to run'),
+		 P('The CMake option <font face="Mono">T2R_MQTT</font> says what to do:'),
+		 tbl(['-DT2R_MQTT=', 'Meaning'], [
+			('AUTO (default)', 'MQTT is built in if the library is found, otherwise it is left out'),
+			('ON', 'MQTT is required: CMake stops with an error if the library is not found'),
+			('OFF', 'MQTT is not built in'),
+		 ], [35*mm, 128*mm], a_mono_cols=(0,)),
+		 P('A gateway built without MQTT still <b>checks</b> the <font face="Mono">mqtt</font> group (an <font face="Mono">mqtt</font> group without <font face="Mono">uri</font> refuses the whole file), then prints <font face="Mono">MQTTOFF</font> and goes on without it.'),],
 		# --- Chapter 4 ---
 		[H1('Chapter 4.  Running the Gateway'),
 		 P('By hand, in a terminal (the messages go straight to the screen):'),
@@ -889,8 +947,8 @@ def s_pack_en ():
 		   '<font face="Mono">/etc/openwrt_release</font>): <font face="Mono">.ipk</font> for OpenWrt '
 		   '24.10, <font face="Mono">.apk</font> for OpenWrt 25.12. The package needs nothing else, the '
 		   'router needs no network:'),
-		 C('# opkg install ./mbusgw-t2r_1.5.2-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.5.2-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.6.0-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.6.0-*_mipsel_24kc.apk'),
 		 P('The files are at other places than on Debian: the program is '
 		   '<font face="Mono">/usr/sbin/mbusgw-t2r</font>, the settings file is '
 		   '<font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. The service is switched '
@@ -950,9 +1008,54 @@ def s_pack_en ():
 		   '(CTLBACK), in 3--15 seconds. With systemd, <font face="Mono">systemctl reload mbusgw-t2r</font> does the same. '
 		   'After an upgrade of the package use <font face="Mono">systemctl restart</font>.'),
 		 P('The gateway and mbus-ctl talk a small binary protocol (TLV records, see README.md). You cannot type '
-		   'to the gateway by hand: always use mbus-ctl.'),
+		   'to the gateway\'s local socket by hand: always use mbus-ctl (or, for many gateways, MQTT, see 4.4).'),
 		 P('Two gateways on one computer need two socket files: <font face="Mono">/control=&lt;file&gt;</font> for the '
-		   'gateway, <font face="Mono">/socket=&lt;file&gt;</font> for mbus-ctl.')],
+		   'gateway, <font face="Mono">/socket=&lt;file&gt;</font> for mbus-ctl.'),
+		 H2('4.4.  Control through MQTT'),
+		 P('This works only if the <font face="Mono">mqtt</font> group is set (3.6). The commands are the same as of <font face="Mono">mbus-ctl</font>: <font face="Mono">SHOW GATEWAY</font>, <font face="Mono">SHOW LINES</font>, <font face="Mono">SHOW CONNECTIONS</font>, <font face="Mono">RESET CONNECTIONS</font>, <font face="Mono">RESTART GATEWAY</font>, <font face="Mono">SEND BREAK</font>. <font face="Mono">mbus-ctl</font> over the local socket works exactly as before; you can use both.'),
+		 P('<b>The topics.</b> <font face="Mono">&lt;prefix&gt;</font> and <font face="Mono">&lt;id&gt;</font> are the settings of the <font face="Mono">mqtt</font> group (by default <font face="Mono">t2r</font> and the host name):'),
+		 tbl(['Topic', 'Who publishes', 'What is in it'], [
+			('&lt;prefix&gt;/&lt;id&gt;/cmd', 'you', 'A command for this gateway'),
+			('&lt;prefix&gt;/all/cmd', 'you', 'A command for <b>all</b> the gateways with this prefix'),
+			('&lt;prefix&gt;/&lt;id&gt;/reply', 'the gateway', 'The answer to a command'),
+			('&lt;prefix&gt;/&lt;id&gt;/status', 'the gateway', '{"state":"online"} when it is up. {"state":"offline"} when it has stopped: if the gateway dies, the broker publishes this by itself (the "will"). Retained: a new subscriber gets the last one at once'),
+			('&lt;prefix&gt;/&lt;id&gt;/state', 'the gateway', 'The answer of SHOW GATEWAY, every status seconds. Retained'),
+		 ], [42*mm, 25*mm, 96*mm], a_mono_cols=(0,)),
+		 P('<b>A command</b> is a flat JSON object (no objects inside), at most 1024 octets; a longer one is dropped (<font face="Mono">MQTTERR</font>, and no answer):'),
+		 tbl(['Key', 'Meaning'], [
+			('cmd', 'The command: SHOW GATEWAY, SHOW LINES, SHOW CONNECTIONS, RESET CONNECTIONS, RESTART GATEWAY, SEND BREAK. Capital or small letters --- it does not matter; _ may stand for a space (show_lines)'),
+			('req', 'Any text or number. The gateway writes it back into the answer, so you can match the answer to your command'),
+			('other keys', 'The arguments of the command: id (a connection number), addr (a client address, "a.b.c.d"), port, all (1 --- all the clients), line (a number from SHOW LINES), device (a serial device, "ttyUSB1"), brkmsec (the length of a BREAK, in milliseconds)'),
+		 ], [25*mm, 138*mm], a_mono_cols=(0,)),
+		 P('<b>The answer</b> is a JSON object:'),
+		 tbl(['Key', 'Meaning'], [
+			('req', 'Your req, as it was'),
+			('cmd', 'The command which has been run'),
+			('sts', 'The status number; an odd number is a success'),
+			('ok', 'true or false'),
+			('records', 'A list of records, the same data as mbus-ctl shows. Every record has rec: gateway, listener, line, connection, reset or check'),
+			('count', 'How many clients were disconnected (for RESET CONNECTIONS)'),
+			('cut', 'true --- the answer did not fit and is cut'),
+			('reason', 'Why the command has failed (when ok is false), for example unknown command &lt;format disk&gt;, bad address &lt;10.0.0.300&gt;'),
+		 ], [22*mm, 141*mm], a_mono_cols=(0,)),
+		 P('<b>Examples</b> with <font face="Mono">mosquitto_pub</font> and <font face="Mono">mosquitto_sub</font> (the package <font face="Mono">mosquitto-clients</font>). The broker is <font face="Mono">broker</font>; the gateway has <font face="Mono">id = "gw1"</font>. If the broker wants a login, add <font face="Mono">-u &lt;user&gt; -P &lt;password&gt;</font>. Start the watcher in the second terminal first:'),
+		 C("$ mosquitto_sub -h broker -t 't2r/gw1/reply' -v"),
+		 P('The version, the uptime, the listeners:'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"show gateway","req":"1"}\''),
+		 P('The answer in the first terminal (shortened):'),
+		 C('t2r/gw1/reply {"req":"1","cmd":"SHOW GATEWAY","sts":1,"ok":true,\n               "records":[{"rec":"gateway","ident":"V.01-06",...}]}'),
+		 P('The TCP clients (note the <font face="Mono">id</font> of a client):'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"show connections","req":"2"}\''),
+		 P('Disconnect the client with <font face="Mono">id</font> 5, or all the clients of an address, or everybody:'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"reset connections","req":"3","id":5}\'\n$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"reset connections","req":"3","addr":"192.168.1.20"}\'\n$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"reset connections","req":"3","all":1}\''),
+		 P('Send a BREAK of 300 ms to the serial line number 0 (or give <font face="Mono">"device":"ttyUSB1"</font>):'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"send break","req":"4","line":0,"brkmsec":300}\''),
+		 P('A command for the whole fleet: every gateway with the prefix <font face="Mono">t2r</font> answers to <b>its own</b> <font face="Mono">reply</font> topic (<font face="Mono">+</font> means "any gateway"):'),
+		 C('$ mosquitto_sub -h broker -t \'t2r/+/reply\' -v &\n$ mosquitto_pub -h broker -t t2r/all/cmd \\\n    -m \'{"cmd":"show_lines","req":"fleet1"}\''),
+		 P('Who is alive now (the retained <font face="Mono">status</font> of every gateway comes at once, later --- every change) and the last state of one gateway:'),
+		 C("$ mosquitto_sub -h broker -t 't2r/+/status' -v\n$ mosquitto_sub -h broker -t 't2r/gw1/state' -C 1"),
+		 P('<font face="Mono">RESTART GATEWAY</font> works through MQTT too: the settings file is checked first. A bad file gives an answer with <font face="Mono">"ok":false</font> and <font face="Mono">check</font> records, and nothing restarts. With a good file the answer is sent, and then the gateway restarts. After the restart the gateway shows <font face="Mono">online</font> again.'),
+		 P('The log shows <font face="Mono">MQTTSTART</font>, <font face="Mono">MQTTCONN</font> (connected) and, at the restart by MQTT, <font face="Mono">MQTTCMD</font>.'),],
 		# --- Chapter 5 ---
 		[H1('Chapter 5.  The Time Stamp Pseudo Device'),
 		 P('The gateway can answer <i>by itself</i> --- without touching the line --- to a read '
@@ -1063,10 +1166,17 @@ def s_pack_en ():
 				'not end. Update to X.00-13ECO01 or newer (an older gateway can hang forever in the serial '
 				'driver). Before the restart save what the threads do: for t in /proc/$(pidof mbusgw-t2r)/task/*; '
 				'do echo $t $(cat $t/wchan); done'),
-			('%T2R-E-SESSFAIL, ... pthread_create()->11', 'Too many TCP clients at once: every client takes a thread, '
-				'and systemd limits the service (TasksMax, 578 on a small board). Find who keeps so many '
-				'connections (ss -tn); if they are all real, set TasksMax=2048 in the [Service] section '
-				'of the unit and run systemctl daemon-reload.'),
+			('%T2R-E-SESSFAIL, [...] --- cannot start a session thread, pthread_create()-&gt;11', 'Too many <b>RAW or TELNET</b> clients at once: each of them takes a thread (the MODBUS clients do not: see 3.5), and systemd limits the service (TasksMax, 578 on a small board). Find who keeps so many connections open (ss -tn); if they are all real, raise the limit: TasksMax=2048 in the [Service] section of the unit, then systemctl daemon-reload.'),
+			('The clients of one serial port wait long or time out, the other ports are fine', 'The requests of one line run one after another; this line is slow or dead (the device does not answer: look for NOANSWER, FRAMETMO, DEVLOST in the log), so the requests wait in its queue. The other lines are not affected (since V.01-06). Fix the device or the cable; a client which gives up is dropped from the queue by itself. Fewer clients on this line help too.'),
+			('%T2R-E-POOLERR, Worker #1 of the request pool --- cannot be started, pthread_create()-&gt;11', 'The system has refused a new thread: a limit of threads or the memory. The gateway goes on with the other workers (if none starts, it does not start at all). Lower workers, close other programs, raise the limit (TasksMax of the systemd unit, ulimit -u).'),
+			('%T2R-W-MQTTDISC, MQTT: disconnected from &lt;mqtt://...&gt; (...) --- reconnecting once', 'The connection to the broker was lost; the gateway connects again by itself. Nothing; the status topic shows online again.'),
+			('the same MQTTDISC again and again, or no MQTTCONN at all', "The broker is down or cannot be reached. Check uri, the network and the firewall (the port 1883), the log of the broker (journalctl -u mosquitto); try mosquitto_sub -h &lt;host&gt; -t '#' from the same computer. The MODBUS service works meanwhile."),
+			('%T2R-E-MQTTERR, MQTT: connect()-&gt;5 (...)', 'The broker has refused the gateway (5 = not authorised, 4 = bad user or password, 2 = the client name is not accepted). Check user, password and the access rules of the broker; id must be different for every gateway (two gateways with one id throw each other out).'),
+			('%T2R-E-MQTTERR, MQTT: command()-&gt;&lt;length&gt; (too long, dropped)', 'A command is longer than 1024 octets; it is not run and not answered. Send a shorter command.'),
+			("%T2R-E-MQTTERR, MQTT: t2r$mqtt_start()-&gt;22 (&lt;prefix&gt; and &lt;id&gt; may not have '/', '+', '#')", 'A wrong character in prefix or id. Remove /, +, #; restart the gateway. It works without MQTT meanwhile.'),
+			('%T2R-E-MQTTURI, MQTT: &lt;...&gt; --- not mqtt://host[:port]', 'uri is wrong: mqtts:// (no TLS in the Linux version), no host, a bad port. Write mqtt://host or mqtt://host:1883.'),
+			('%T2R-W-MQTTOFF, MQTT is not built in --- the &lt;mqtt&gt; settings are ignored', 'The mqtt group is in the file, but this gateway was built without libmosquitto. Install a gateway with MQTT, or build it so (see 3.7); or remove the mqtt group.'),
+			('A command to .../cmd gets no answer', 'Wrong topic or id; the command is not a flat JSON object; the gateway is not connected (see status); the command is longer than 1024 octets. Watch t2r/# with mosquitto_sub -v; a bad JSON gets an answer with "ok":false and a reason, no answer at all means the gateway has not got it.'),
 			('%T2R-E-LSNRERR, ... errno: 98', 'The TCP port is taken: a second gateway instance, or '
 				'another program. Find it: sudo ss -tlnp | grep 502.'),
 			('%T2R-E-LSNRERR, ... errno: 13', 'The ports below 1024 need root. Run with sudo, or '
@@ -1116,7 +1226,7 @@ def s_pack_en ():
 			('NETWRTMO', 'E', 'A TCP client does not read its answers: an answer has not gone in 300 seconds; the connection is closed. Since V.01-04ECO11 (before, such a client held its connection for ever).'),
 			('REQFAIL', 'W', 'A request is answered with a MODBUS exception; the previous lines say why.'),
 			('NETPOLLEV', 'W', 'A TCP connection broke: the client reset it (e.g. the polling program was restarted); the connection is closed.'),
-			('SESSFAIL', 'E', 'No thread for a new TCP client: too many connections at once (see Troubleshooting); the client is dropped.'),
+			('SESSFAIL', 'E', 'No thread for a new RAW or TELNET client (a MODBUS client needs no thread of its own since V.01-06): too many connections at once (see Troubleshooting); the client is dropped'),
 			('LSNRABRT', 'W', 'A TCP listener is stopped — normal at the gateway exit.'),
 			('TGTOPNERR', 'E', 'A TCP port is not opened because its serial port cannot be used: no access rights (errno 1, 13), not a serial port (tcgetattr(), errno 25), a wrong path (errno 20, 21, 36, 40); the previous line says why. Any other failure (an absent or busy device, an adapter still starting) does not stop the TCP port (DEVABSENT); before V.01-04ECO13 no open failure did.'),
 			('NOLSNRUP', 'E', 'Not a single TCP port could be opened; the gateway stops.'),
@@ -1193,6 +1303,15 @@ def s_pack_en ():
 			('CTLBRKSENT', 'S', 'mbus-ctl send break: the BREAK has been sent; (by its RAW/TELNET session) --- the session of the client on this line has sent it.'),
 			('CTLBRKLINE', 'E', 'mbus-ctl send break without a line. Give the device (ttyUSB1) or the number from show lines.'),
 			('CTLSELCOL', 'E', 'The connection of mbus-ctl reset connection is not an Id (1 to 4294967295), a.b.c.d (no leading zeros) or a.b.c.d:port (1 to 65535, no sign, no blanks); the column shows where it goes wrong.'),
+			('POOLSTART', 'I', 'At start: the request pool is ready. Shows how many network workers there are, for how many serial lines there is a thread and a queue, and how many MODBUS clients the dispatcher can hold at most (the sum of connlm of the MODBUS listeners). Nothing to do.'),
+			('POOLERR', 'E', 'A worker thread of the pool cannot be started (pthread_create() result is shown, 11 = no resources). The gateway goes on with fewer workers; it does not start if no worker could be started. Lower workers or raise the limits of threads'),
+			('MQTTSTART', 'I', 'At start: the MQTT channel is set up. Shows the broker, the client name (id) and the topics &lt;prefix&gt;/&lt;id&gt;/.... It does not say that the broker is reached: wait for MQTTCONN'),
+			('MQTTCONN', 'S', 'The gateway is connected to the broker; it publishes online and listens to its cmd topics. It appears after every new connection'),
+			('MQTTDISC', 'W', 'The connection to the broker is lost (the library code is shown). The gateway tries again by itself. If it repeats: the broker is down or unreachable --- check uri, the firewall and the log of the broker. The MODBUS service goes on'),
+			('MQTTERR', 'E', 'An MQTT call has failed: its name, the code and the text are shown. For example connect --- the broker has refused the gateway (user, password, rights); command too long, dropped --- the command is over 1024 octets; t2r$mqtt_start --- a wrong prefix or id. The gateway works without MQTT or tries again, depending on the call'),
+			('MQTTCMD', 'I', 'A RESTART GATEWAY has come by MQTT and is accepted; the topic is shown. The gateway restarts after the answer is sent'),
+			('MQTTOFF', 'W', 'The mqtt group is in the settings, but the gateway is built without MQTT (libmosquitto): the group is ignored. See 3.7'),
+			('MQTTURI', 'E', 'The uri of the mqtt group is not mqtt://host[:port] (mqtts:// and other schemes are not supported in the Linux version, the port must be 1..65535); the gateway works without MQTT'),
 			('CTLCUT', 'W', 'The answer did not fit into 64 KB (many hundreds of clients): the table is not full.'),
 		 ], [26*mm, 10*mm, 127*mm], a_mono_cols=(0,)),
 		 H2('7.3.  The CFG Messages (the Check of the Settings File)'),
@@ -1313,9 +1432,16 @@ def s_pack_ru ():
 		 fig(dia_architecture(L), 'Путь данных через шлюз'),
 		 P('Несколько TCP-клиентов могут подключаться одновременно: шлюз выстраивает их в '
 		   'очередь, чтобы на линию уходил только один запрос за раз — линия RTU физически не '
-		   'умеет нести две транзакции сразу.'),
+		   'умеет нести две транзакции сразу. У каждой последовательной линии своя очередь: медленная или мёртвая линия задерживает только своих клиентов.'),
 		 P('На одной линии RS-485 может сидеть несколько устройств. Они различаются <i>адресом '
-		   'ведомого</i> внутри самого MODBUS-запроса; шлюзу их адреса знать не нужно вовсе.')],
+		   'ведомого</i> внутри самого MODBUS-запроса; шлюзу их адреса знать не нужно вовсе.'),
+		 P('&bull; Шлюзом можно управлять и издалека, через MQTT-брокер (по желанию, см. 3.6 и 4.4).'),
+		 P('&bull; Шлюз работает и на плате ESP32 WT32-ETH01. Это отдельный проект, <font face="Mono">mbusgw-t2r-esp32</font>; это руководство --- про версию для Linux.'),
+		 H3('Что изменилось в V.01-06'),
+		 P('&bull; <b>Как обслуживаются запросы.</b> До V.01-06 у каждого TCP-клиента был свой поток. Теперь всех клиентов обслуживает небольшой пул сетевых потоков (настройка <font face="Mono">workers</font>, см. 3.5), а у каждой последовательной линии есть свой поток и своя очередь. Запросы одной линии выполняются по одному, в порядке поступления. Клиент, который уходит, пока его запрос стоит в очереди, из очереди убирается (см. 3.5). Сообщения и настройки режимов RAW и TELNET остались прежними.'),
+		 P('&bull; <b>Канал управления через MQTT</b> (новый, по желанию): те же команды, что у <font face="Mono">mbus-ctl</font>, но через MQTT-брокер, сразу для многих шлюзов (см. 3.6 и 4.4). <font face="Mono">mbus-ctl</font> работает как раньше.'),
+		 P('&bull; <b>Новые сообщения:</b> <font face="Mono">POOLSTART</font>, <font face="Mono">POOLERR</font>, <font face="Mono">MQTTSTART</font>, <font face="Mono">MQTTCONN</font>, <font face="Mono">MQTTDISC</font>, <font face="Mono">MQTTERR</font>, <font face="Mono">MQTTCMD</font>, <font face="Mono">MQTTOFF</font>, <font face="Mono">MQTTURI</font> (см. 7.2). <font face="Mono">SESSFAIL</font> теперь бывает только для клиентов RAW и TELNET.'),
+		 P('&bull; Старый файл настроек работает без всяких изменений.'),],
 		[H1('Глава 2.  Перед началом'),
 		 P('Пройдите этот список один раз — он сэкономит час гаданий потом.'),
 		 P('<b>1.</b> Шлюз установлен (см. <i>README_RU.md</i>, раздел «Установка»). Пакет устанавливает программу '
@@ -1337,7 +1463,7 @@ def s_pack_ru ():
 		 C('$ sudo usermod -a -G dialout $USER')],
 		[H1('Глава 3.  Файл настроек'),
 		 P('В файле два раздела: <font face="Mono">serials</font> (последовательные линии) и '
-		   '<font face="Mono">listeners</font> (TCP-порты). Минимальный рабочий пример:'),
+		   '<font face="Mono">listeners</font> (TCP-порты). Ещё две части необязательны: настройка <font face="Mono">workers</font> (3.5) и группа <font face="Mono">mqtt</font> (3.6). Минимальный рабочий пример:'),
 		 C('serials = (\n'
 		   '\t{\tdevice = "/dev/ttyUSB0";\n'
 		   '\t\tchars  = "9600, 8, N, 1";\n'
@@ -1581,7 +1707,50 @@ def s_pack_ru ():
 		   'вокруг BREAK, на псевдотерминале.'),
 		 P('Замечание для всех режимов: начиная с X.00-14 вход последовательного порта «бинарно чистый». '
 		   'Порт больше не превращает CR в LF и не обрезает 8-й бит. Раньше октет 0x0D мог прийти как 0x0A на '
-		   'порту с настройками по умолчанию.')],
+		   'порту с настройками по умолчанию.'),
+		 H2('3.5.  Настройка workers --- сетевые потоки'),
+		 P('<font face="Mono">workers</font> --- одно число на верхнем уровне файла, рядом с <font face="Mono">serials</font> и <font face="Mono">listeners</font>:'),
+		 C('workers = 2;'),
+		 tbl(['Ключ', 'Обязателен?', 'Что означает', 'Допустимые значения'], [
+			('workers', 'нет', 'Сколько сетевых потоков обслуживают MODBUS-клиентов. По умолчанию 2. Значение вне диапазона --- предупреждение (%CFG-W-RANGE): берётся умолчание', '1..64'),
+		 ], [28*mm, 20*mm, 85*mm, 30*mm], a_mono_cols=(0,)),
+		 P('Как шлюз обслуживает MODBUS-запросы (слушатели в режиме <font face="Mono">MODBUS</font>):'),
+		 P('<b>1.</b> Один поток-<b>диспетчер</b> следит за всеми TCP-портами и всеми подключёнными клиентами.'),
+		 P('<b>2.</b> Когда клиент что-то присылает, это читает один из <font face="Mono">workers</font> сетевых потоков. Он делает только сетевую работу и никогда не ждёт последовательную линию.'),
+		 P('<b>3.</b> Целый запрос попадает в <b>очередь своей последовательной линии</b>. У каждой линии, которую использует <font face="Mono">MODBUS</font>-слушатель, есть свой поток и своя очередь. Поток берёт запросы по одному, в порядке поступления (первым пришёл --- первым ушёл), отправляет каждый в линию, ждёт ответ и отдаёт его клиенту.'),
+		 P('<b>4.</b> <b>Медленная или мёртвая линия</b> задерживает только своих клиентов. Клиенты других линий обслуживаются как обычно.'),
+		 P('<b>5.</b> Клиент может уйти, пока его запрос стоит в очереди. Тогда запрос выбрасывается, и линия на него не тратится. Запрос выбрасывается, когда доходит до головы очереди: всегда, если клиент сбросил соединение (RST) или повесил трубку; если он только закрыл свою сторону (FIN) --- после 0,5 секунды ожидания.'),
+		 P('Замечания:'),
+		 P('&bull; Умолчания <font face="Mono">2</font> хватает в большинстве случаев. Увеличьте число, если у вас много клиентов на многих линиях и ответы приходят поздно, хотя линии свободны.'),
+		 P('&bull; Потоки шлюза: <font face="Mono">workers</font>, по одному на каждую последовательную линию <font face="Mono">MODBUS</font>-слушателей, диспетчер и ещё несколько. Клиенты <font face="Mono">RAW</font> и <font face="Mono">TELNET</font> по-прежнему занимают по одному потоку.'),
+		 P('&bull; При старте шлюз пишет <font face="Mono">POOLSTART</font> (сколько рабочих потоков и линий). Если рабочий поток не удалось запустить, вы увидите <font face="Mono">POOLERR</font>; шлюз продолжит с теми потоками, что есть.'),
+		 H2('3.6.  Группа mqtt --- управление через MQTT-брокер (по желанию)'),
+		 P('Если шлюзов много, заходить на каждый из них неудобно. Шлюз может подключиться к <b>MQTT-брокеру</b> (например, <font face="Mono">mosquitto</font>) и брать оттуда те же команды, что и <font face="Mono">mbus-ctl</font>, в виде маленьких JSON-сообщений (см. 4.4). Без группы <font face="Mono">mqtt</font> канал выключен, и ничего не меняется.'),
+		 C('mqtt = {\n\turi       = "mqtt://192.168.1.5:1883";\n\tid        = "gw-boiler-room";\n\tprefix    = "t2r";\n\tuser      = "gateway";\n\tpassword  = "secret";\n\tkeepalive = 30;\n\tstatus    = 60;\n};'),
+		 tbl(['Ключ', 'Обязателен?', 'Что означает', 'Допустимые значения'], [
+			('uri', '<b>да</b>', 'Брокер: mqtt://&lt;хост&gt;[:&lt;порт&gt;]. Если порт не написан --- 1883. В версии для Linux нет TLS: mqtts:// и любая другая схема дают MQTTURI', ''),
+			('id', 'нет', 'Имя этого шлюза в топиках и имя MQTT-клиента. По умолчанию --- имя компьютера. У каждого шлюза должно быть своё', '1..64 символа'),
+			('prefix', 'нет', 'Первая часть всех топиков. По умолчанию t2r', '1..64 символа'),
+			('user, password', 'нет', 'Логин для брокера, если он его требует', ''),
+			('keepalive', 'нет', 'MQTT keepalive, в секундах. По умолчанию 30', '5..3600'),
+			('status', 'нет', 'Как часто (в секундах) шлюз публикует своё состояние (SHOW GATEWAY) в топик state. 0 --- никогда. По умолчанию 60', '0..86400'),
+		 ], [25*mm, 20*mm, 88*mm, 30*mm], a_mono_cols=(0,)),
+		 P('Правила:'),
+		 P('&bull; В <font face="Mono">prefix</font> и <font face="Mono">id</font> нельзя <font face="Mono">/</font>, <font face="Mono">+</font> и <font face="Mono">#</font> (это отдельные части топика). Если они есть, вы увидите <font face="Mono">MQTTERR</font>, и шлюз будет работать без MQTT.'),
+		 P('&bull; Брокер не обязан работать к моменту старта: шлюз подключится, когда брокер появится, и сам подключится снова, если связь пропадёт. Пока брокер недоступен, шлюз не ставит публикации состояния в очередь: они пропускаются, пока связь не восстановится.'),
+		 P('&bull; Пароль лежит в файле настроек открытым текстом. Дайте файлу права <font face="Mono">0600</font>. Соединение с брокером <b>не шифруется</b> (нет TLS): пользуйтесь им только в сети, которой доверяете. Любой, кто может публиковать в топик <font face="Mono">cmd</font>, может сбрасывать клиентов и перезапускать шлюз, поэтому задайте на брокере пароль и правила доступа (ACL).'),
+		 P('&bull; Брокер нужен где-нибудь в сети, например <font face="Mono">sudo apt install mosquitto</font>.'),
+		 P('&bull; Шлюз должен быть собран с MQTT (см. 3.7). Иначе вы увидите <font face="Mono">MQTTOFF</font>, и группа будет проигнорирована.'),
+		 H2('3.7.  Сборка шлюза с MQTT'),
+		 P('Это для тех, кто собирает шлюз из исходников (README, <i>Установка</i>). <b>Готовые пакеты 1.6.0 (<font face="Mono">.deb</font>, <font face="Mono">.rpm</font>, OpenWrt) собраны без MQTT</b> (рабочий процесс релиза не ставит <font face="Mono">libmosquitto-dev</font>): чтобы пользоваться MQTT, соберите шлюз из исходников с установленным <font face="Mono">libmosquitto-dev</font>; тогда бинарнику при работе нужна <font face="Mono">libmosquitto1</font> (сборке без MQTT кроме libc ничего не нужно). Канал MQTT использует библиотеку <b>libmosquitto</b>:'),
+		 C('$ sudo apt install libmosquitto-dev      # для сборки (Debian, Ubuntu)\n$ sudo apt install libmosquitto1         # для работы'),
+		 P('Опция CMake <font face="Mono">T2R_MQTT</font> говорит, что делать:'),
+		 tbl(['-DT2R_MQTT=', 'Смысл'], [
+			('AUTO (по умолчанию)', 'MQTT встраивается, если библиотека найдена, иначе остаётся за бортом'),
+			('ON', 'MQTT обязателен: если библиотеки нет, CMake останавливается с ошибкой'),
+			('OFF', 'MQTT не встраивается'),
+		 ], [35*mm, 128*mm], a_mono_cols=(0,)),
+		 P('Шлюз, собранный без MQTT, всё равно <b>проверяет</b> группу <font face="Mono">mqtt</font> (группа <font face="Mono">mqtt</font> без <font face="Mono">uri</font> отклоняет весь файл), затем пишет <font face="Mono">MQTTOFF</font> и работает дальше без неё.'),],
 		[H1('Глава 4.  Запуск шлюза'),
 		 P('Вручную, в терминале (сообщения идут прямо на экран):'),
 		 C('$ /usr/sbin/mbusgw-t2r /settings=/etc/mbusgw-t2r/modbus-t2r_settings.conf'),
@@ -1618,8 +1787,8 @@ def s_pack_ru ():
 		   'строка <font face="Mono">DISTRIB_ARCH</font> в <font face="Mono">/etc/openwrt_release</font>): '
 		   '<font face="Mono">.ipk</font> для OpenWrt 24.10, <font face="Mono">.apk</font> для OpenWrt 25.12. '
 		   'Пакету больше ничего не нужно, сеть роутеру не нужна.'),
-		 C('# opkg install ./mbusgw-t2r_1.5.2-*_mipsel_24kc.ipk\n'
-		   '# apk add --allow-untrusted ./mbusgw-t2r_1.5.2-*_mipsel_24kc.apk'),
+		 C('# opkg install ./mbusgw-t2r_1.6.0-*_mipsel_24kc.ipk\n'
+		   '# apk add --allow-untrusted ./mbusgw-t2r_1.6.0-*_mipsel_24kc.apk'),
 		 P('Файлы лежат не там, где на Debian: программа — <font face="Mono">/usr/sbin/mbusgw-t2r</font>, '
 		   'файл настроек — <font face="Mono">/etc/mbusgw-t2r/modbus-t2r_settings.conf</font>. После '
 		   'установки служба выключена. Настройте файл настроек, затем включите службу и запустите её:'),
@@ -1678,9 +1847,54 @@ def s_pack_ru ():
 		   'Под systemd то же делает <font face="Mono">systemctl reload mbusgw-t2r</font>. После обновления пакета '
 		   'используйте <font face="Mono">systemctl restart</font>.'),
 		 P('Шлюз и mbus-ctl говорят на маленьком двоичном протоколе (записи TLV, см. README_RU.md). Руками со '
-		   'шлюзом не поговорить: пользуйтесь mbus-ctl.'),
+		   'шлюзом (локальный сокет) не поговорить: пользуйтесь mbus-ctl (а для многих шлюзов — MQTT, см. 4.4).'),
 		 P('Двум шлюзам на одном компьютере нужны два файла-сокета: <font face="Mono">/control=&lt;файл&gt;</font> для '
-		   'шлюза, <font face="Mono">/socket=&lt;файл&gt;</font> для mbus-ctl.')],
+		   'шлюза, <font face="Mono">/socket=&lt;файл&gt;</font> для mbus-ctl.'),
+		 H2('4.4.  Управление через MQTT'),
+		 P('Работает, только если задана группа <font face="Mono">mqtt</font> (3.6). Команды те же, что у <font face="Mono">mbus-ctl</font>: <font face="Mono">SHOW GATEWAY</font>, <font face="Mono">SHOW LINES</font>, <font face="Mono">SHOW CONNECTIONS</font>, <font face="Mono">RESET CONNECTIONS</font>, <font face="Mono">RESTART GATEWAY</font>, <font face="Mono">SEND BREAK</font>. <font face="Mono">mbus-ctl</font> через локальный сокет работает ровно как раньше; можно пользоваться обоими способами.'),
+		 P('<b>Топики.</b> <font face="Mono">&lt;prefix&gt;</font> и <font face="Mono">&lt;id&gt;</font> --- настройки группы <font face="Mono">mqtt</font> (по умолчанию <font face="Mono">t2r</font> и имя компьютера):'),
+		 tbl(['Топик', 'Кто публикует', 'Что в нём'], [
+			('&lt;prefix&gt;/&lt;id&gt;/cmd', 'вы', 'Команда для этого шлюза'),
+			('&lt;prefix&gt;/all/cmd', 'вы', 'Команда для <b>всех</b> шлюзов с этим префиксом'),
+			('&lt;prefix&gt;/&lt;id&gt;/reply', 'шлюз', 'Ответ на команду'),
+			('&lt;prefix&gt;/&lt;id&gt;/status', 'шлюз', '{"state":"online"}, когда он работает. {"state":"offline"}, когда он остановился: если шлюз умирает, брокер сам публикует это («завещание», will). Retained: новый подписчик сразу получает последнее'),
+			('&lt;prefix&gt;/&lt;id&gt;/state', 'шлюз', 'Ответ SHOW GATEWAY каждые status секунд. Retained'),
+		 ], [42*mm, 25*mm, 96*mm], a_mono_cols=(0,)),
+		 P('<b>Команда</b> --- плоский JSON-объект (без вложенных объектов), не длиннее 1024 октетов; более длинная отбрасывается (<font face="Mono">MQTTERR</font>, ответа нет):'),
+		 tbl(['Ключ', 'Смысл'], [
+			('cmd', 'Команда: SHOW GATEWAY, SHOW LINES, SHOW CONNECTIONS, RESET CONNECTIONS, RESTART GATEWAY, SEND BREAK. Заглавные и строчные буквы не различаются; вместо пробела можно писать _ (show_lines)'),
+			('req', 'Любой текст или число. Шлюз вписывает его в ответ, чтобы вы могли сопоставить ответ с командой'),
+			('остальные ключи', 'Аргументы команды: id (номер соединения), addr (адрес клиента, "a.b.c.d"), port, all (1 --- все клиенты), line (номер из SHOW LINES), device (последовательное устройство, "ttyUSB1"), brkmsec (длина BREAK в миллисекундах)'),
+		 ], [25*mm, 138*mm], a_mono_cols=(0,)),
+		 P('<b>Ответ</b> --- JSON-объект:'),
+		 tbl(['Ключ', 'Смысл'], [
+			('req', 'Ваш req, как был'),
+			('cmd', 'Выполненная команда'),
+			('sts', 'Число-статус; нечётное --- успех'),
+			('ok', 'true или false'),
+			('records', 'Список записей, те же данные, что показывает mbus-ctl. У каждой записи есть rec: gateway, listener, line, connection, reset или check'),
+			('count', 'Сколько клиентов отключено (для RESET CONNECTIONS)'),
+			('cut', 'true --- ответ не поместился и обрезан'),
+			('reason', 'Почему команда не выполнена (когда ok равно false), например unknown command &lt;format disk&gt;, bad address &lt;10.0.0.300&gt;'),
+		 ], [22*mm, 141*mm], a_mono_cols=(0,)),
+		 P('<b>Примеры</b> с <font face="Mono">mosquitto_pub</font> и <font face="Mono">mosquitto_sub</font> (пакет <font face="Mono">mosquitto-clients</font>). Брокер --- <font face="Mono">broker</font>, у шлюза <font face="Mono">id = "gw1"</font>. Если брокер требует логин, добавьте <font face="Mono">-u &lt;user&gt; -P &lt;password&gt;</font>. Сначала запустите наблюдателя во втором терминале:'),
+		 C("$ mosquitto_sub -h broker -t 't2r/gw1/reply' -v"),
+		 P('Версия, время работы, слушатели:'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"show gateway","req":"1"}\''),
+		 P('Ответ в первом терминале (сокращённо):'),
+		 C('t2r/gw1/reply {"req":"1","cmd":"SHOW GATEWAY","sts":1,"ok":true,\n               "records":[{"rec":"gateway","ident":"V.01-06",...}]}'),
+		 P('TCP-клиенты (запомните <font face="Mono">id</font> клиента):'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"show connections","req":"2"}\''),
+		 P('Отключить клиента с <font face="Mono">id</font> 5, или всех клиентов с одного адреса, или всех:'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"reset connections","req":"3","id":5}\'\n$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"reset connections","req":"3","addr":"192.168.1.20"}\'\n$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"reset connections","req":"3","all":1}\''),
+		 P('Послать BREAK длиной 300 мс в последовательную линию номер 0 (или написать <font face="Mono">"device":"ttyUSB1"</font>):'),
+		 C('$ mosquitto_pub -h broker -t t2r/gw1/cmd \\\n    -m \'{"cmd":"send break","req":"4","line":0,"brkmsec":300}\''),
+		 P('Команда для всего парка: каждый шлюз с префиксом <font face="Mono">t2r</font> отвечает в <b>свой</b> топик <font face="Mono">reply</font> (<font face="Mono">+</font> значит «любой шлюз»):'),
+		 C('$ mosquitto_sub -h broker -t \'t2r/+/reply\' -v &\n$ mosquitto_pub -h broker -t t2r/all/cmd \\\n    -m \'{"cmd":"show_lines","req":"fleet1"}\''),
+		 P('Кто сейчас жив (retained-<font face="Mono">status</font> каждого шлюза приходит сразу, потом --- при каждой перемене) и последнее состояние одного шлюза:'),
+		 C("$ mosquitto_sub -h broker -t 't2r/+/status' -v\n$ mosquitto_sub -h broker -t 't2r/gw1/state' -C 1"),
+		 P('<font face="Mono">RESTART GATEWAY</font> через MQTT тоже работает: сначала проверяется файл настроек. Плохой файл даёт ответ с <font face="Mono">"ok":false</font> и записями <font face="Mono">check</font>, и ничего не перезапускается. С хорошим файлом ответ уходит, а потом шлюз перезапускается. После перезапуска шлюз снова показывает <font face="Mono">online</font>.'),
+		 P('В журнале видны <font face="Mono">MQTTSTART</font>, <font face="Mono">MQTTCONN</font> (подключился) и, при перезапуске по MQTT, <font face="Mono">MQTTCMD</font>.'),],
 		[H1('Глава 5.  Псевдоустройство меток времени'),
 		 P('Шлюз умеет отвечать <i>сам</i> — не трогая линию — на запрос чтения, посланный на '
 		   'специальный адрес ведомого. Ответ — текущее время машины, на которой работает шлюз. '
@@ -1788,10 +2002,17 @@ def s_pack_ru ():
 				'заканчивается. Обновитесь до X.00-13ECO01 или новее (старый шлюз мог навсегда зависнуть в '
 				'драйвере порта). Перед перезапуском сохраните, что делают потоки: for t in /proc/$(pidof '
 				'mbusgw-t2r)/task/*; do echo $t $(cat $t/wchan); done'),
-			('%T2R-E-SESSFAIL, ... pthread_create()->11', 'Слишком много TCP-клиентов сразу: каждому нужен поток, '
-				'а systemd ограничивает сервис (TasksMax, на маленькой плате 578). Найдите, кто держит '
-				'столько соединений (ss -tn); если все настоящие — поставьте TasksMax=2048 в разделе '
-				'[Service] юнита и выполните systemctl daemon-reload.'),
+			('%T2R-E-SESSFAIL, [...] --- cannot start a session thread, pthread_create()-&gt;11', 'Слишком много <b>RAW- или TELNET-клиентов</b> сразу: каждому нужен поток (MODBUS-клиентам --- нет, см. 3.5), а systemd ограничивает сервис (TasksMax, на маленькой плате 578). Найдите, кто держит столько соединений (ss -tn); если все они настоящие --- поднимите предел: TasksMax=2048 в разделе [Service] юнита, затем systemctl daemon-reload.'),
+			('Клиенты одного последовательного порта долго ждут или получают таймаут, остальные порты в порядке', 'Запросы одной линии выполняются по одному; эта линия медленная или мёртвая (устройство не отвечает: ищите в журнале NOANSWER, FRAMETMO, DEVLOST), и запросы стоят в её очереди. Других линий это не касается (начиная с V.01-06). Почините устройство или кабель; клиент, который сдался, сам убирается из очереди. Помогает и меньшее число клиентов на этой линии.'),
+			('%T2R-E-POOLERR, Worker #1 of the request pool --- cannot be started, pthread_create()-&gt;11', 'Система отказала в новом потоке: предел потоков или память. Шлюз продолжает с остальными рабочими потоками (если не запустился ни один, шлюз не стартует). Уменьшите workers, закройте другие программы, поднимите предел (TasksMax юнита systemd, ulimit -u).'),
+			('%T2R-W-MQTTDISC, MQTT: disconnected from &lt;mqtt://...&gt; (...) --- reconnecting один раз', 'Связь с брокером оборвалась; шлюз сам подключится снова. Ничего; топик status снова покажет online.'),
+			('тот же MQTTDISC снова и снова, или вообще нет MQTTCONN', "Брокер не работает или недоступен. Проверьте uri, сеть и файрвол (порт 1883), журнал брокера (journalctl -u mosquitto); попробуйте mosquitto_sub -h &lt;хост&gt; -t '#' с того же компьютера. MODBUS-служба тем временем работает."),
+			('%T2R-E-MQTTERR, MQTT: connect()-&gt;5 (...)', 'Брокер отказал шлюзу (5 = нет прав, 4 = плохие имя или пароль, 2 = имя клиента не принято). Проверьте user, password и правила доступа брокера; id должен быть разным у каждого шлюза (два шлюза с одним id выбрасывают друг друга).'),
+			('%T2R-E-MQTTERR, MQTT: command()-&gt;&lt;length&gt; (too long, dropped)', 'Команда длиннее 1024 октетов; она не выполняется и не получает ответа. Пошлите команду покороче.'),
+			("%T2R-E-MQTTERR, MQTT: t2r$mqtt_start()-&gt;22 (&lt;prefix&gt; and &lt;id&gt; may not have '/', '+', '#')", 'Недопустимый символ в prefix или id. Уберите /, +, #; перезапустите шлюз. Тем временем он работает без MQTT.'),
+			('%T2R-E-MQTTURI, MQTT: &lt;...&gt; --- not mqtt://host[:port]', 'Неверный uri: mqtts:// (в версии для Linux нет TLS), нет хоста, плохой порт. Напишите mqtt://host или mqtt://host:1883.'),
+			('%T2R-W-MQTTOFF, MQTT is not built in --- the &lt;mqtt&gt; settings are ignored', 'Группа mqtt есть в файле, но этот шлюз собран без libmosquitto. Поставьте шлюз с MQTT или соберите так (см. 3.7); либо уберите группу mqtt.'),
+			('Команда в .../cmd не получает ответа', 'Не тот топик или id; команда --- не плоский JSON-объект; шлюз не подключён (смотрите status); команда длиннее 1024 октетов. Смотрите t2r/# через mosquitto_sub -v; плохой JSON получает ответ с "ok":false и reason, а полное отсутствие ответа значит, что шлюз команду не получил.'),
 			('%T2R-E-LSNRERR, ... errno: 98', 'TCP-порт занят: второй экземпляр шлюза или другая '
 				'программа. Найдите: sudo ss -tlnp | grep 502.'),
 			('%T2R-E-LSNRERR, ... errno: 13', 'Порты ниже 1024 требуют root. Запустите под sudo '
@@ -1836,7 +2057,7 @@ def s_pack_ru ():
 			('NETWRTMO', 'E', 'TCP-клиент не читает ответы: ответ не ушёл за 300 секунд; соединение закрывается. С V.01-04ECO11 (раньше такой клиент держал соединение бесконечно).'),
 			('REQFAIL', 'W', 'На запрос ответили исключением MODBUS; причина — в строках выше.'),
 			('NETPOLLEV', 'W', 'TCP-соединение оборвалось: клиент сбросил его (например, перезапустили программу опроса); соединение закрывается.'),
-			('SESSFAIL', 'E', 'Нет потока для нового TCP-клиента: слишком много соединений сразу (см. Траблшутинг); клиент сбрасывается.'),
+			('SESSFAIL', 'E', 'Нет потока для нового RAW- или TELNET-клиента (MODBUS-клиенту собственный поток с V.01-06 не нужен): слишком много соединений сразу (см. Траблшутинг); клиент сбрасывается'),
 			('LSNRABRT', 'W', 'TCP-порт закрыт — при остановке шлюза это нормально.'),
 			('TGTOPNERR', 'E', 'TCP-порт не открыт, потому что его последовательный порт нельзя использовать: нет прав (errno 1, 13), это не последовательный порт (tcgetattr(), errno 25), неверный путь (errno 20, 21, 36, 40); причина — в строке выше. Любая другая ошибка (нет устройства, занято, адаптер ещё запускается) TCP-порт не останавливает (DEVABSENT); до V.01-04ECO13 его не останавливала никакая ошибка открытия.'),
 			('NOLSNRUP', 'E', 'Не открылся ни один TCP-порт; шлюз останавливается.'),
@@ -1913,6 +2134,15 @@ def s_pack_ru ():
 			('CTLBRKSENT', 'S', 'mbus-ctl send break: BREAK послан; (by its RAW/TELNET session) --- его послал сеанс клиента на этой линии.'),
 			('CTLBRKLINE', 'E', 'mbus-ctl send break без линии. Укажите устройство (ttyUSB1) или номер из show lines.'),
 			('CTLSELCOL', 'E', 'Соединение mbus-ctl reset connection --- не Id (от 1 до 4294967295), не a.b.c.d (без ведущих нулей) и не a.b.c.d:порт (от 1 до 65535, без знака и пробелов); колонка показывает, где ошибка.'),
+			('POOLSTART', 'I', 'При старте: пул запросов готов. Показано, сколько сетевых рабочих потоков, для скольких последовательных линий есть поток и очередь и сколько MODBUS-клиентов диспетчер может держать самое большее (сумма connlm MODBUS-слушателей). Делать ничего не нужно.'),
+			('POOLERR', 'E', 'Рабочий поток пула не удалось запустить (показан результат pthread_create(), 11 = нет ресурсов). Шлюз продолжает с меньшим числом потоков; если не запустился ни один --- шлюз не стартует. Уменьшите workers или поднимите пределы потоков'),
+			('MQTTSTART', 'I', 'При старте: канал MQTT настроен. Показаны брокер, имя клиента (id) и топики &lt;prefix&gt;/&lt;id&gt;/.... Это не значит, что брокер достигнут: ждите MQTTCONN'),
+			('MQTTCONN', 'S', 'Шлюз подключился к брокеру; он публикует online и слушает свои топики cmd. Появляется после каждого нового подключения'),
+			('MQTTDISC', 'W', 'Связь с брокером потеряна (показан код библиотеки). Шлюз сам пробует снова. Если повторяется: брокер не работает или недоступен --- проверьте uri, файрвол и журнал брокера. MODBUS-служба продолжает работать'),
+			('MQTTERR', 'E', 'Сбой вызова MQTT: показаны его имя, код и текст. Например, connect --- брокер отказал шлюзу (имя, пароль, права); command too long, dropped --- команда длиннее 1024 октетов; t2r$mqtt_start --- неверный prefix или id. Шлюз работает без MQTT или пробует снова --- зависит от вызова'),
+			('MQTTCMD', 'I', 'По MQTT пришёл RESTART GATEWAY, он принят; показан топик. Шлюз перезапустится после отправки ответа'),
+			('MQTTOFF', 'W', 'Группа mqtt есть в настройках, но шлюз собран без MQTT (libmosquitto): группа игнорируется. См. 3.7'),
+			('MQTTURI', 'E', 'uri группы mqtt не вида mqtt://host[:port] (mqtts:// и другие схемы в версии для Linux не поддерживаются, порт должен быть 1..65535); шлюз работает без MQTT'),
 			('CTLCUT', 'W', 'Ответ не поместился в 64 КБ (многие сотни клиентов): таблица неполная.'),
 		 ], [26*mm, 11*mm, 126*mm], a_mono_cols=(0,)),
 		 H2('7.3.  Сообщения CFG (проверка файла настроек)'),

@@ -21,8 +21,26 @@ The gateway sits between them and translates:
 
 - Several TCP clients may connect at the same time --- the gateway queues them so that only one
   request at a time goes to the serial line (an RTU line physically cannot do two at once).
+  Every serial line has its own queue: a slow or dead line delays only its own clients.
 - Several devices may sit on one RS-485 line --- they are told apart by the *slave address*
   inside the MODBUS request; the gateway does not need to know their addresses at all.
+- You may also control the gateway from afar through an MQTT broker (optional, see 3.6 and 4.4).
+- The gateway runs on the ESP32 board WT32-ETH01 too. It is a separate project,
+  `mbusgw-t2r-esp32`; this guide is about the Linux version.
+
+### What changed in V.01-06
+
+- **How the requests are served.** Before V.01-06 every TCP client had its own thread. Now a
+  small pool of network threads serves all the clients (the `workers` setting, see 3.5), and
+  every serial line has one thread and one queue of its own. The requests of one line run
+  one after another, in the order of arrival. A client which goes away while its request
+  waits in the queue is dropped from the queue (see 3.5). The messages and the
+  settings of the RAW and TELNET modes are the same as before.
+- **The MQTT control channel** (new, optional): the same commands as `mbus-ctl`, but over an
+  MQTT broker, for many gateways at once (see 3.6 and 4.4). `mbus-ctl` works as before.
+- **New messages:** `POOLSTART`, `POOLERR`, `MQTTSTART`, `MQTTCONN`, `MQTTDISC`, `MQTTERR`,
+  `MQTTCMD`, `MQTTOFF`, `MQTTURI` (see 7.1). `SESSFAIL` now happens for RAW and TELNET clients only.
+- An old settings file works without any change.
 
 ## 2. Before you start --- the checklist
 
@@ -42,7 +60,8 @@ The gateway sits between them and translates:
 ## 3. The settings file, line by line
 
 The settings file has two sections: `serials` (the serial lines) and `listeners` (the TCP
-ports). Open it in any editor:
+ports). Two more parts are optional: the `workers` setting (3.5) and the `mqtt` group (3.6).
+Open it in any editor:
 
 ```
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
@@ -338,6 +357,110 @@ A note for all the modes: the serial input is "binary-clean" since X.00-14. The 
 CR into LF and does not cut the 8th bit any more. Before, an octet `0x0D` could arrive as
 `0x0A` on a port with the default settings.
 
+### 3.5. The `workers` setting --- the network threads
+
+`workers` is a single number at the top level of the file, next to `serials` and `listeners`:
+
+```
+workers = 2;
+```
+
+| Key | Required? | What it means | Allowed values |
+|-----|-----------|---------------|----------------|
+| `workers` | no | How many network threads serve the MODBUS clients. Default: 2. A value out of the range is a warning (`%CFG-W-RANGE`): the default is taken | 1..64 |
+
+How the gateway serves the MODBUS requests (listeners in the `MODBUS` mode):
+
+1. One **dispatcher** thread watches all the TCP ports and all the connected clients.
+2. When a client sends something, one of the `workers` network threads reads it. It does
+   only the network work and never waits for a serial line.
+3. A whole request goes to the **queue of its serial line**. Every line used by a `MODBUS`
+   listener has one thread and one queue of its own. The thread takes the requests one by
+   one, in the order of arrival (first in, first out), sends each to the line, waits for the
+   answer and gives it back to the client.
+4. A **slow or dead line** delays only its own clients. The clients of the other lines are
+   served as usual.
+5. A client may go away while its request waits in the queue. Then the request is dropped and
+   the line is not used for it. The request is dropped when it comes to the head of the queue: always if
+   the client has reset the connection (RST) or hung up; if it has only closed its side (FIN), after
+   0.5 second of waiting.
+
+Notes:
+
+- The default `2` is enough for most cases. Raise it if you have many clients on many lines
+  and see that the answers come late while the serial lines are free.
+- The threads of the gateway: `workers`, one per serial line of the `MODBUS` listeners, the dispatcher
+  and some more. The `RAW` and `TELNET` clients keep one thread each, as before.
+- At the start the gateway prints `POOLSTART` (how many workers and lines). If a worker
+  thread cannot be started you see `POOLERR`; the gateway goes on with the workers it has.
+
+### 3.6. The `mqtt` group --- control through an MQTT broker (optional)
+
+If you have many gateways, you do not want to log in to every one of them. The gateway can
+connect to an **MQTT broker** (for example `mosquitto`) and take the same commands as
+`mbus-ctl` from there, as small JSON messages (see 4.4). Without the `mqtt` group the
+channel is off, and nothing changes.
+
+```
+mqtt = {
+	uri       = "mqtt://192.168.1.5:1883";
+	id        = "gw-boiler-room";
+	prefix    = "t2r";
+	user      = "gateway";
+	password  = "secret";
+	keepalive = 30;
+	status    = 60;
+};
+```
+
+| Key | Required? | What it means | Allowed values |
+|-----|-----------|---------------|----------------|
+| `uri` | **yes** | The broker: `mqtt://<host>[:<port>]`. The port is 1883 if you do not write it. The Linux version has no TLS: `mqtts://` and any other scheme give `MQTTURI` | |
+| `id` | no | The name of this gateway in the topics and the MQTT client name. Default: the host name of the computer. It must be different for every gateway | 1..64 characters |
+| `prefix` | no | The first part of all the topics. Default: `t2r` | 1..64 characters |
+| `user`, `password` | no | The login for the broker, if it asks | |
+| `keepalive` | no | The MQTT keepalive, in seconds. Default: 30 | 5..3600 |
+| `status` | no | How often (in seconds) the gateway publishes its state (`SHOW GATEWAY`) to the `state` topic. `0` --- never. Default: 60 | 0..86400 |
+
+Rules:
+
+- `prefix` and `id` may not contain `/`, `+` or `#` (they are single parts of a topic). If
+  they do, you see `MQTTERR` and the gateway works without MQTT.
+- The broker does not have to be up at the start: the gateway connects when the broker
+  appears and connects again by itself when the connection is lost. While the broker is
+  unreachable the gateway does not queue the state publications: they are skipped until it is
+  connected again.
+- The password stays in the settings file in clear text. Give the file the rights `0600`.
+  The connection to the broker is **not encrypted** (no TLS): use it only in a network you
+  trust. Everybody who can publish to the `cmd` topic can reset the clients and restart the
+  gateway, so set a password and the access rules (ACL) on the broker.
+- A broker is needed somewhere in the network, for example `sudo apt install mosquitto`.
+- Your gateway must be built with MQTT (see 3.7). Otherwise you see `MQTTOFF` and the group is ignored.
+
+### 3.7. Building the gateway with MQTT
+
+This is for those who build the gateway from the sources (the README, *Installation*). **The ready-made
+packages of 1.6.0 (`.deb`, `.rpm`, OpenWrt) are built without MQTT** (the release workflow does not install
+`libmosquitto-dev`): to use MQTT, build from the sources with `libmosquitto-dev` installed; the binary then
+needs `libmosquitto1` at run time (a build without MQTT needs nothing beyond libc). The MQTT
+channel uses the library **libmosquitto**:
+
+```
+$ sudo apt install libmosquitto-dev      # to build (Debian, Ubuntu)
+$ sudo apt install libmosquitto1         # to run
+```
+
+The CMake option `T2R_MQTT` says what to do:
+
+| `-DT2R_MQTT=` | Meaning |
+|---------------|---------|
+| `AUTO` (default) | MQTT is built in if the library is found, otherwise it is left out |
+| `ON` | MQTT is required: CMake stops with an error if the library is not found |
+| `OFF` | MQTT is not built in |
+
+A gateway built without MQTT still **checks** the `mqtt` group (an `mqtt` group without `uri` refuses the
+whole file), then prints `MQTTOFF` and goes on without it.
+
 ## 4. Running the gateway
 
 By hand, in a terminal (the messages go straight to the screen):
@@ -391,8 +514,8 @@ architecture is the `DISTRIB_ARCH` line of `/etc/openwrt_release`): `.ipk` for O
 `.apk` for OpenWrt 25.12. The package needs nothing else, the router needs no network:
 
 ```
-# opkg install ./mbusgw-t2r_1.5.2-*_mipsel_24kc.ipk
-# apk add --allow-untrusted ./mbusgw-t2r_1.5.2-*_mipsel_24kc.apk
+# opkg install ./mbusgw-t2r_1.6.0-*_mipsel_24kc.ipk
+# apk add --allow-untrusted ./mbusgw-t2r_1.6.0-*_mipsel_24kc.apk
 ```
 
 The files are at other places than on Debian: the program is `/usr/sbin/mbusgw-t2r`, the
@@ -484,7 +607,116 @@ Two more options of the gateway:
 | `/check` | Only check the settings file and exit: `%T2R-S-CHECKOK` and exit status 0 --- the file is good (the status is 0 also when there are only warnings, `%CFG-W-...`) |
 
 The gateway and `mbus-ctl` talk a small binary protocol (TLV records, see README.md). You cannot
-type to the gateway by hand: always use `mbus-ctl`.
+type to the gateway's local socket by hand: always use `mbus-ctl` (or, for many gateways, MQTT, see 4.4).
+
+### 4.4. Control through MQTT
+
+This works only if the `mqtt` group is set (3.6). The commands are the same as of
+`mbus-ctl`: `SHOW GATEWAY`, `SHOW LINES`, `SHOW CONNECTIONS`, `RESET CONNECTIONS`,
+`RESTART GATEWAY`, `SEND BREAK`. `mbus-ctl` over the local socket works exactly as before; you can use both.
+
+**The topics.** `<prefix>` and `<id>` are the settings of the `mqtt` group (by default `t2r`
+and the host name):
+
+| Topic | Who publishes | What is in it |
+|-------|---------------|---------------|
+| `<prefix>/<id>/cmd` | you | A command for this gateway |
+| `<prefix>/all/cmd` | you | A command for **all** the gateways with this prefix |
+| `<prefix>/<id>/reply` | the gateway | The answer to a command |
+| `<prefix>/<id>/status` | the gateway | `{"state":"online"}` when it is up. `{"state":"offline"}` when it has stopped: if the gateway dies, the broker publishes this by itself (the "will"). Retained: a new subscriber gets the last one at once |
+| `<prefix>/<id>/state` | the gateway | The answer of `SHOW GATEWAY`, every `status` seconds. Retained |
+
+**A command** is a flat JSON object (no objects inside), at most 1024 octets; a longer one is
+dropped (`MQTTERR`, and no answer):
+
+| Key | Meaning |
+|-----|---------|
+| `cmd` | The command: `SHOW GATEWAY`, `SHOW LINES`, `SHOW CONNECTIONS`, `RESET CONNECTIONS`, `RESTART GATEWAY`, `SEND BREAK`. Capital or small letters --- it does not matter; `_` may stand for a space (`show_lines`) |
+| `req` | Any text or number. The gateway writes it back into the answer, so you can match the answer to your command |
+| other keys | The arguments of the command: `id` (a connection number), `addr` (a client address, `"a.b.c.d"`), `port`, `all` (`1` --- all the clients), `line` (a number from `SHOW LINES`), `device` (a serial device, `"ttyUSB1"`), `brkmsec` (the length of a BREAK, in milliseconds) |
+
+**The answer** is a JSON object:
+
+| Key | Meaning |
+|-----|---------|
+| `req` | Your `req`, as it was |
+| `cmd` | The command which has been run |
+| `sts` | The status number; an odd number is a success |
+| `ok` | `true` or `false` |
+| `records` | A list of records, the same data as `mbus-ctl` shows. Every record has `rec`: `gateway`, `listener`, `line`, `connection`, `reset` or `check` |
+| `count` | How many clients were disconnected (for `RESET CONNECTIONS`) |
+| `cut` | `true` --- the answer did not fit and is cut |
+| `reason` | Why the command has failed (when `ok` is `false`), for example `unknown command <format disk>`, `bad address <10.0.0.300>` |
+
+**Examples** with `mosquitto_pub` and `mosquitto_sub` (the package `mosquitto-clients`). The
+broker is `broker`; the gateway has `id = "gw1"`. If the broker wants a login, add
+`-u <user> -P <password>`. Start the watcher in the second terminal first:
+
+```
+$ mosquitto_sub -h broker -t 't2r/gw1/reply' -v
+```
+
+The version, the uptime, the listeners:
+
+```
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"show gateway","req":"1"}'
+```
+
+The answer in the first terminal (shortened):
+
+```
+t2r/gw1/reply {"req":"1","cmd":"SHOW GATEWAY","sts":1,"ok":true,
+               "records":[{"rec":"gateway","ident":"V.01-06",...}]}
+```
+
+The TCP clients (note the `id` of a client):
+
+```
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"show connections","req":"2"}'
+```
+
+Disconnect the client with `id` 5, or all the clients of an address, or everybody:
+
+```
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"reset connections","req":"3","id":5}'
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"reset connections","req":"3","addr":"192.168.1.20"}'
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"reset connections","req":"3","all":1}'
+```
+
+Send a BREAK of 300 ms to the serial line number 0 (or give `"device":"ttyUSB1"`):
+
+```
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"send break","req":"4","line":0,"brkmsec":300}'
+```
+
+A command for the whole fleet: every gateway with the prefix `t2r` answers to **its own** `reply` topic
+(`+` means "any gateway"):
+
+```
+$ mosquitto_sub -h broker -t 't2r/+/reply' -v &
+$ mosquitto_pub -h broker -t t2r/all/cmd \
+    -m '{"cmd":"show_lines","req":"fleet1"}'
+```
+
+Who is alive now (the retained `status` of every gateway comes at once, later --- every change)
+and the last state of one gateway:
+
+```
+$ mosquitto_sub -h broker -t 't2r/+/status' -v
+$ mosquitto_sub -h broker -t 't2r/gw1/state' -C 1
+```
+
+`RESTART GATEWAY` works through MQTT too: the settings file is checked first. A bad file gives an
+answer with `"ok":false` and `check` records, and nothing restarts. With a good file the answer is
+sent, and then the gateway restarts. After the restart the gateway shows `online` again.
+
+The log shows `MQTTSTART`, `MQTTCONN` (connected) and, at the restart by MQTT, `MQTTCMD`.
 
 ## 5. Reading the log
 
@@ -554,7 +786,17 @@ dislikes.**
 | `%T2R-E-TXDRAINTMO, [...] --- the request has not been transmitted in N msec` | The USB adapter took the request but did not send it out; the request gets exception 4 | the adapter or its USB link hangs: `dmesg \| tail`; replug the adapter or reboot the board. Since X.00-13ECO01 the line is not blocked by it: the next request tries again |
 | `TXDRAINTMO` on a port with `flow = "RTS/CTS"` | The device (or the cable) holds CTS off, so the gateway may not send | check that the cable has the RTS and CTS wires and that the device uses the RTS/CTS handshake (a device with DTR/DSR needs the cable of 3.1); if it does not, set `flow = "NONE"`. On a RAW listener the data from the client just does not go out; if the client goes, its last data may be dropped by `RAWSTALL`, or (USB) when the next client comes and CTS is still off; a client which comes at once may wait for that up to `iotmo`, 5 seconds at most (the data of the clients which come before the end of that wait is not dropped, it goes out in turn). While CTS is off a MODBUS request waits for it up to `iotmo`, then it is not sent at all (`CTSOFF`, exception 4). If CTS goes off in the middle, the rest of the request is discarded; a USB adapter of the usb-serial kind is closed and opened again for that (tried on FTDI) |
 | `%T2R-E-DEVLOCKERR` / `DEVBUSY` on every request of one port, the other ports are fine | Another request holds the line and does not end | update to X.00-13ECO01 or newer (an older gateway can hang forever in the serial driver). Before the restart, save what the stuck thread does: `for t in /proc/$(pidof mbusgw-t2r)/task/*; do echo $t $(cat $t/wchan); done` |
-| `%T2R-E-SESSFAIL, [...] --- cannot start a session thread, pthread_create()->11` | Too many TCP clients at once: every client takes a thread, and systemd limits the service (`TasksMax`, 578 on a small board) | find who keeps so many connections open (`ss -tn`); if they are all real, raise the limit: `TasksMax=2048` in the `[Service]` section of the unit, then `systemctl daemon-reload` |
+| `%T2R-E-SESSFAIL, [...] --- cannot start a session thread, pthread_create()->11` | Too many **RAW or TELNET** clients at once: each of them takes a thread (the MODBUS clients do not: see 3.5), and systemd limits the service (`TasksMax`, 578 on a small board) | find who keeps so many connections open (`ss -tn`); if they are all real, raise the limit: `TasksMax=2048` in the `[Service]` section of the unit, then `systemctl daemon-reload` |
+| The clients of one serial port wait long or time out, the other ports are fine | The requests of one line run one after another; this line is slow or dead (the device does not answer: look for `NOANSWER`, `FRAMETMO`, `DEVLOST` in the log), so the requests wait in its queue. The other lines are not affected (since V.01-06) | fix the device or the cable; a client which gives up is dropped from the queue by itself. Fewer clients on this line help too |
+| `%T2R-E-POOLERR, Worker #1 of the request pool --- cannot be started, pthread_create()->11` | The system has refused a new thread: a limit of threads or the memory | the gateway goes on with the other workers (if none starts, it does not start at all). Lower `workers`, close other programs, raise the limit (`TasksMax` of the systemd unit, `ulimit -u`) |
+| `%T2R-W-MQTTDISC, MQTT: disconnected from <mqtt://...> (...) --- reconnecting` once | The connection to the broker was lost; the gateway connects again by itself | nothing; the `status` topic shows `online` again |
+| the same `MQTTDISC` again and again, or no `MQTTCONN` at all | The broker is down or cannot be reached | check `uri`, the network and the firewall (the port 1883), the log of the broker (`journalctl -u mosquitto`); try `mosquitto_sub -h <host> -t '#'` from the same computer. The MODBUS service works meanwhile |
+| `%T2R-E-MQTTERR, MQTT: connect()->5 (...)` | The broker has refused the gateway (5 = not authorised, 4 = bad user or password, 2 = the client name is not accepted) | check `user`, `password` and the access rules of the broker; `id` must be different for every gateway (two gateways with one `id` throw each other out) |
+| `%T2R-E-MQTTERR, MQTT: command()-><length> (too long, dropped)` | A command is longer than 1024 octets; it is not run and not answered | send a shorter command |
+| `%T2R-E-MQTTERR, MQTT: t2r$mqtt_start()->22 (<prefix> and <id> may not have '/', '+', '#')` | A wrong character in `prefix` or `id` | remove `/`, `+`, `#`; restart the gateway. It works without MQTT meanwhile |
+| `%T2R-E-MQTTURI, MQTT: <...> --- not mqtt://host[:port]` | `uri` is wrong: `mqtts://` (no TLS in the Linux version), no host, a bad port | write `mqtt://host` or `mqtt://host:1883` |
+| `%T2R-W-MQTTOFF, MQTT is not built in --- the <mqtt> settings are ignored` | The `mqtt` group is in the file, but this gateway was built without libmosquitto | install a gateway with MQTT, or build it so (see 3.7); or remove the `mqtt` group |
+| A command to `.../cmd` gets no answer | Wrong topic or `id`; the command is not a flat JSON object; the gateway is not connected (see `status`); the command is longer than 1024 octets | watch `t2r/#` with `mosquitto_sub -v`; a bad JSON gets an answer with `"ok":false` and a `reason`, no answer at all means the gateway has not got it |
 | `%T2R-E-LSNRERR, Listener 0.0.0.0:502 --- bind() error, errno: 98` | errno 98 = the TCP port is already taken | another gateway instance is running, or another program owns the port: `sudo ss -tlnp \| grep 502` |
 | the same, `errno: 13` | Ports below 1024 need root | run with `sudo`, or use a port >= 1024 (e.g. 5502) |
 | The client connects but every answer is an exception `0x04` | See EXCRPT above | the trouble is on the serial side; `/trace` and read backwards |
@@ -594,7 +836,7 @@ dislikes.**
 | `NETWRTMO` | E | A TCP client does not read its answers: an answer has not gone in 300 seconds; the connection is closed. Since V.01-04ECO11 (before, such a client held its connection for ever) |
 | `REQFAIL` | W | A request is answered with a MODBUS exception; the previous lines say why |
 | `NETPOLLEV` | W | A TCP connection broke: the client reset it (e.g. the polling program was restarted); the connection is closed |
-| `SESSFAIL` | E | No thread for a new TCP client: too many connections at once (see Troubleshooting); the client is dropped |
+| `SESSFAIL` | E | No thread for a new RAW or TELNET client (a MODBUS client needs no thread of its own since V.01-06): too many connections at once (see Troubleshooting); the client is dropped |
 | `LSNRABRT` | W | A TCP listener is stopped --- normal at the gateway exit |
 | `TGTOPNERR` | E | A TCP port is not opened because its serial port cannot be used: no access rights (errno 1, 13), not a serial port (`tcgetattr()`, errno 25), a wrong path (errno 20, 21, 36, 40); the previous line says why. Any other failure --- an absent (errno 2, 5, 6, 19) or busy (errno 16) device, an adapter still starting --- does not stop the TCP port (see `DEVABSENT`); before V.01-04ECO13 no open failure did |
 | `NOLSNRUP` | E | Not a single TCP port could be opened; the gateway stops |
@@ -641,7 +883,7 @@ dislikes.**
 | `DEVABSENT` | W | The serial port is not there at the start (no such file, the adapter has gone), is busy or is still starting; the TCP port works anyway, the serial port is opened every second. No access rights, not a serial port or a wrong path stop the TCP port (`TGTOPNERR`) |
 | `LATEANS` | W | After a failed request something came from the line within `lategd` --- a late answer; it is dropped |
 | `LATEPRETX` | W | Something came from the line just before a request was sent --- a late answer to an earlier request; it is dropped |
-| `RAWSTART` | I | A RAW session has started: the client address and the serial port are shown. Nothing to do |
+| `RAWSTART` | I | A RAW session has started: the client address and the serial port are shown. Nothing to do. |
 | `RAWSTOP` | I | A RAW session has ended; shows how many octets went to the line and how many came from the line. Nothing to do --- the numbers help to see if the data flowed at all |
 | `RAWKICK` | W | A new client took the RAW port over (`takeover = 1`): the old connection is shut down. If this happens by itself again and again, two programs fight for one port --- stop one of them, or set `takeover = 0` |
 | `RAWBUSY` | W | A new client is refused: the RAW port is busy and `takeover = 0`. Wait until the first client leaves, or set `takeover = 1` |
@@ -650,7 +892,7 @@ dislikes.**
 | `CTLBUSY` | W | Another running gateway already uses this socket file; this one works without the control channel. Give each gateway its own `/control=<file>` |
 | `CTLERR` | W | The socket file cannot be made (the call and errno are shown: 2 = no such directory, 13 = no rights, 88 = the path is not a socket); the gateway works without the control channel |
 | `CTLSYSWRN` | W | A system call of the control channel failed; the gateway keeps working |
-| `CTLRESET` | I | The operator has disconnected this client (`mbus-ctl reset connection`). Nothing to do |
+| `CTLRESET` | I | The operator has disconnected this client (`mbus-ctl reset connection`). Nothing to do. |
 | `CTLRESTART` | I | The operator has asked to restart (`mbus-ctl restart gateway`), the settings file is good; the gateway restarts |
 | `CTLCHKFAIL` | E | `restart gateway` is refused: the settings file has errors (`mbus-ctl` shows them). The gateway works on with the old settings. Fix the file and try again |
 | `CHECKOK` | S | `/check`: the settings file is good (maybe with warnings); the numbers of the serial ports and listeners are shown |
@@ -671,6 +913,15 @@ dislikes.**
 | `CTLBRKSENT` | S | `mbus-ctl send break`: the BREAK has been sent; `(by its RAW/TELNET session)` --- the session of the client on this line has sent it |
 | `CTLBRKLINE` | E | `mbus-ctl send break` without a line. Give the device (`ttyUSB1`) or the number from `show lines` |
 | `CTLSELCOL` | E | The connection given to `mbus-ctl reset connection` is not an id (1 to 4294967295), `a.b.c.d` (no leading zeros) or `a.b.c.d:port` (1 to 65535, no sign, no blanks); the column shows where it goes wrong |
+| `POOLSTART` | I | At start: the request pool is ready. Shows how many network workers there are, for how many serial lines there is a thread and a queue, and how many MODBUS clients the dispatcher can hold at most (the sum of `connlm` of the MODBUS listeners). Nothing to do. |
+| `POOLERR` | E | A worker thread of the pool cannot be started (`pthread_create()` result is shown, 11 = no resources). The gateway goes on with fewer workers; it does not start if no worker could be started. Lower `workers` or raise the limits of threads |
+| `MQTTSTART` | I | At start: the MQTT channel is set up. Shows the broker, the client name (`id`) and the topics `<prefix>/<id>/...`. It does not say that the broker is reached: wait for `MQTTCONN` |
+| `MQTTCONN` | S | The gateway is connected to the broker; it publishes `online` and listens to its `cmd` topics. It appears after every new connection |
+| `MQTTDISC` | W | The connection to the broker is lost (the library code is shown). The gateway tries again by itself. If it repeats: the broker is down or unreachable --- check `uri`, the firewall and the log of the broker. The MODBUS service goes on |
+| `MQTTERR` | E | An MQTT call has failed: its name, the code and the text are shown. For example `connect` --- the broker has refused the gateway (user, password, rights); `command` `too long, dropped` --- the command is over 1024 octets; `t2r$mqtt_start` --- a wrong `prefix` or `id`. The gateway works without MQTT or tries again, depending on the call |
+| `MQTTCMD` | I | A `RESTART GATEWAY` has come by MQTT and is accepted; the topic is shown. The gateway restarts after the answer is sent |
+| `MQTTOFF` | W | The `mqtt` group is in the settings, but the gateway is built without MQTT (libmosquitto): the group is ignored. See 3.7 |
+| `MQTTURI` | E | The `uri` of the `mqtt` group is not `mqtt://host[:port]` (`mqtts://` and other schemes are not supported in the Linux version, the port must be 1..65535); the gateway works without MQTT |
 | `CTLCUT` | W | The answer did not fit into 64 KB (many hundreds of clients): the table is not full. Look at one listener's clients in its log |
 
 *(The `S/I/W/E` letter is a part of the printed line: `%T2R-E-CRC16ERR, ...`.)*

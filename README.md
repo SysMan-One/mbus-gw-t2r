@@ -48,9 +48,23 @@ A easy-to-use TCP-to-RTU gateway for MODBUS protocol is supposed to be used as a
   - serves multiple MODBUS-capable devices on single RS-485 line
   - serves single RS-485 line on multiple TCP-ports
   - support of RS-232 and RS-485 specific signaling
-  - single process with multithreaded architecture for high performance
+  - single process with multithreaded architecture for high performance: a pool of network threads
+    and one thread with its own queue per serial line (a slow or dead line delays only its own clients)
   - coordinating access between multiple TCP-clients is connected to single serial bus\device
   - robust error handling and recognizing of serial-line garbage and trouble-recovery tecnicks
+  - optional control through an MQTT broker (V.01-06): the commands of `mbus-ctl` in JSON, for a whole fleet of gateways
+  - the gateway runs on the ESP32 (WT32-ETH01) too: a separate project, `mbusgw-t2r-esp32`
+
+####	What changed in V.01-06 (package 1.6.0)
+
+  - **The request pool.** Before, every MODBUS TCP client had a thread of its own. Now a dispatcher thread, a pool
+    of network worker threads (the `workers` setting, 1..64, default 2) and one thread with a queue for each serial line
+    serve all the clients. The requests of one line run in turn (FIFO); a slow or dead line delays only its own clients;
+    a client which disconnects while its request waits in the queue is dropped when its request comes to the head of the queue, without using the line (at once seen on RST or hangup, after 0.5 s of waiting on FIN). RAW and TELNET sessions keep
+    one thread each.
+  - **The MQTT control channel** (the optional `mqtt` group of the settings): the commands of `mbus-ctl` as JSON over
+    an MQTT broker. It needs libmosquitto at build time (see *Installation*). `mbus-ctl` works as before.
+  - New messages: `POOLSTART`, `POOLERR`, `MQTTSTART`, `MQTTCONN`, `MQTTDISC`, `MQTTERR`, `MQTTCMD`, `MQTTOFF`, `MQTTURI`.
 
 ###	When to choose mbusgw-t2r over mbusd
 
@@ -69,7 +83,7 @@ point. Both translate MODBUS TCP to RTU; the differences which matter in practic
     reading exercise, not a guessing one.
   - **The extras.** Several TCP ports per one line, several lines per one process, the
     built-in Time Stamp pseudo device, the RS-485 kernel direction control --- all in a
-    ~100 KB binary that needs nothing beyond libc.
+    ~100 KB binary that needs nothing beyond libc (without MQTT, see below).
 
 If mbusd already serves you well --- keep it. If you are squeezing the most out of a busy
 RS-485 line on a small box, or you are tired of guessing why a request failed --- this
@@ -91,18 +105,20 @@ the `errno` of a failed system call, the allowed range of a misconfigured parame
 is designed to be grepped by the code and to make the troubleshooting a reading exercise,
 not a guessing one --- see the User Guide, Chapter 7.
 
-**Small footprint.** A single process; no runtime dependencies beyond libc. The binary is
+**Small footprint.** A single process; no runtime dependencies beyond libc (a build with the optional MQTT
+channel also needs libmosquitto1 at run time). The binary is
 about 100 KB; the StarLet set and yaLIBCFG are linked statically. There are no busy loops
 anywhere: all the waiting is `poll()`-driven, so an idle gateway consumes practically zero
-CPU. One thread exists per *active* TCP session only and is released as soon as the client
-disconnects (no thread or memory leaks --- verified by the bundled test bench and by the
-ASan/UBSan builds). This makes the gateway comfortable on the small industrial single-board
+CPU. A MODBUS TCP session has no thread of its own (V.01-06): a small pool of network threads
+(`workers`, 2 by default) and one thread per serial line serve all the clients. A RAW or TELNET
+session has one thread, released as soon as the client disconnects (no thread or memory leaks ---
+verified by the bundled test bench and by the ASan/UBSan builds). This makes the gateway comfortable on the small industrial single-board
 computers of the NaPi lineup (RK3308, RK3568J) --- and on anything larger.
 
 **The line runs at its physical maximum.** The end-to-end latency is dominated by the serial
 line itself; the TCP side adds microseconds (`TCP_NODELAY` is set, the answers are written
-in one piece). Concurrent TCP clients are serialized per serial line by a mutex, so the RTU
-bus is utilized back-to-back --- with the specification-mandated t3.5 inter-frame gap and
+in one piece). Concurrent TCP clients are serialized per serial line by the queue of that line (first in,
+first out), so the RTU bus is utilized back-to-back --- with the specification-mandated t3.5 inter-frame gap and
 nothing more --- while every client still gets its answer in the order of arrival. Multiple
 independent serial lines are served in parallel, each at its own full speed.
 
@@ -141,6 +157,12 @@ The whole sequence from a bare system to a running gateway is:
 $ sudo apt install build-essential cmake git gzip
 ```
 (on RPM-based distros: `sudo dnf install gcc make cmake git gzip`)
+
+For the optional MQTT control channel (V.01-06) add the **libmosquitto** development package:
+`sudo apt install libmosquitto-dev` (to run the gateway: `libmosquitto1`). Without it the gateway is
+built without MQTT, see *Step 4*. Note: the ready-made packages of 1.6.0 (`.deb`, `.rpm`, OpenWrt) are built
+**without** MQTT (the release workflow does not install `libmosquitto-dev`); to use MQTT, build from the sources
+with `libmosquitto-dev` installed (the binary then needs `libmosquitto1` at run time).
 
 ####	Step 2. Install the StarLet package
 
@@ -187,6 +209,11 @@ If StarLet and yaLIBCFG are not in the default prefix, name them:
 
 Build types: `Release` (production), `Debug` (symbols, tracing), `Asan` (address/UB sanitizers
 for the development).
+
+The MQTT control channel is chosen by `-DT2R_MQTT=AUTO|ON|OFF`: `AUTO` (default) builds it in when
+libmosquitto (`mosquitto.h`) is found, `ON` requires it (CMake stops if it is not found), `OFF` leaves it out.
+A gateway built without MQTT still **checks** the `mqtt` group of the settings (an `mqtt` group without `uri` refuses the
+whole file), then ignores it and says `%T2R-W-MQTTOFF`.
 
 ####	Building against musl (OpenWrt, Alpine, embedded rootfs)
 
@@ -276,7 +303,7 @@ documentation in `/usr/share/doc/mbusgw-t2r/`, and installs the systemd unit
 `mbusgw-t2r.service`, which is installed **disabled** - tune the settings first:
 
 ```
-$ sudo apt install ./mbusgw-t2r_1.5.2-1_arm64.deb
+$ sudo apt install ./mbusgw-t2r_1.6.0-1_arm64.deb
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -306,7 +333,7 @@ attached to the releases made after this text was written: `x86_64`, `aarch64`, 
 `%config(noreplace)`, the unit is installed disabled:
 
 ```
-$ sudo dnf install ./mbusgw-t2r-1.5.2-1.x86_64.rpm
+$ sudo dnf install ./mbusgw-t2r-1.6.0-1.x86_64.rpm
 $ sudo nano /etc/mbusgw-t2r/modbus-t2r_settings.conf
 $ sudo systemctl enable --now mbusgw-t2r
 ```
@@ -322,11 +349,11 @@ big-endian MIPS boards), `mipsel_24kc` (ramips: MT7621, MT7628/MT7688), `aarch64
 `arm_cortex-a7`, `arm_cortex-a7_neon-vfpv4` (ipq40xx, sunxi) and `x86_64`: an `.ipk` for
 OpenWrt 24.10 and an `.apk` for OpenWrt 25.12. Your board's package architecture is the
 `DISTRIB_ARCH` line of `/etc/openwrt_release`. StarLet and yaLIBCFG are linked statically: the
-package has no dependencies, the router needs no network for the install:
+package has no dependencies (it is built without MQTT), the router needs no network for the install:
 
 ```
-# opkg install ./mbusgw-t2r_1.5.2-*_mipsel_24kc.ipk			# OpenWrt 24.10
-# apk add --allow-untrusted ./mbusgw-t2r_1.5.2-*_mipsel_24kc.apk	# OpenWrt 25.12
+# opkg install ./mbusgw-t2r_1.6.0-*_mipsel_24kc.ipk			# OpenWrt 24.10
+# apk add --allow-untrusted ./mbusgw-t2r_1.6.0-*_mipsel_24kc.apk	# OpenWrt 25.12
 ```
 
 The package puts the gateway to `/usr/sbin/mbusgw-t2r`, the configuration to `/etc/mbusgw-t2r/`
@@ -453,8 +480,31 @@ listeners of `/dev/ttyS1` and `/dev/ttyS0` commented out for this reason. The me
 explained in the User Guide, 7.2; the full list of the `CFG` messages is in the yaLIBCFG manual (Appendix A).
 Since V.01-04 a bad value of a setting which has a default (`chars` part by part, `flow`, `iotmo`, `lategd`, `connlm`, `idletmo`, ...) is only a warning (`%CFG-W-...`, `%T2R-W-CFGDEFAULTS`): the gateway starts with the default, so watch for these lines in the log and run `/check` after editing the file. A setting with no sensible default (`device`, `bind`, `target`, `mode`, an unknown or a missing required setting, a duplicate) still refuses the file.
 In the RAW and TELNET modes `connlm` may only be 1 and the default `idletmo` is 86400 (not 60).
-Every simultaneous client takes one thread: with many clients mind the `TasksMax` limit of the
-systemd unit (see *Troubleshooting*, `SESSFAIL`, in the User Guide).
+Every RAW or TELNET client takes one thread: mind the `TasksMax` limit of the
+systemd unit (see *Troubleshooting*, `SESSFAIL`, in the User Guide). A MODBUS client takes no thread.
+
+The top level of the settings file has two more optional settings (V.01-06):
+
+| Key | Meaning | Values |
+|-----|---------|--------|
+| `workers` | The network threads of the request pool (the MODBUS clients); every serial line of a MODBUS listener has a thread and a queue of its own on top. Out of range --- a warning, the default is taken | 1..64, default 2 |
+| `mqtt` | A group: the MQTT control channel, see below. No group --- no MQTT | |
+
+The `mqtt` group:
+
+| Key | Required | Meaning | Values |
+|-----|----------|---------|--------|
+| `uri` | yes | The broker. The Linux build has no TLS: `mqtts://` is refused (`%T2R-E-MQTTURI`) | `"mqtt://host[:port]"`, port default 1883 |
+| `id` | no | The name of this gateway in the topics and the MQTT client id; must differ for every gateway | 1..64 characters, default: the host name |
+| `prefix` | no | The first part of the topics. `prefix` and `id` may not contain `/`, `+`, `#` | 1..64 characters, default `t2r` |
+| `user`, `password` | no | The login for the broker (the password is in clear text in the file: `chmod 600`) | |
+| `keepalive` | no | The MQTT keepalive, seconds | 5..3600, default 30 |
+| `status` | no | Seconds between the publications of `SHOW GATEWAY` to `<prefix>/<id>/state`; 0 --- never | 0..86400, default 60 |
+
+```
+workers = 2;
+mqtt = { uri = "mqtt://192.168.1.5"; id = "gw1"; prefix = "t2r"; status = 60; };
+```
 
 ```
 listeners = (
@@ -609,6 +659,48 @@ The requests: `SHOW GATEWAY`, `SHOW LINES`, `SHOW CONNECTIONS`, `RESET CONNECTIO
 `RESTART GATEWAY`, `SEND BREAK <device|line>`, `HELP` (full words, any case). Several gateways on one host: give each its own
 `/CONTROL=<path>`; a second gateway on a busy path works without the control channel
 (`%T2R-W-CTLBUSY`) and never takes the socket of the first one.
+
+####	Control through MQTT (V.01-06)
+
+With the `mqtt` group in the settings (and the gateway built with libmosquitto) the same commands work through an MQTT
+broker, as JSON, for one gateway or for a whole fleet. The local `mbus-ctl` works as before; both run the same commands.
+
+Topics (`<prefix>` and `<id>` are from the settings; defaults `t2r` and the host name):
+
+  - `<prefix>/<id>/cmd` and `<prefix>/all/cmd` (all gateways of the prefix) --- the commands, subscribed by the gateway;
+  - `<prefix>/<id>/reply` --- the answer;
+  - `<prefix>/<id>/status` --- retained `{"state":"online"}`; `{"state":"offline"}` is the will: the broker publishes it when the gateway dies;
+  - `<prefix>/<id>/state` --- retained `SHOW GATEWAY`, every `status` seconds.
+
+A command is a flat JSON object of at most 1024 octets: `cmd` is a command of `mbus-ctl` (any case, `_` for a space),
+`req` is any text, which the answer repeats, the other keys are the arguments: `id`, `addr` (`"a.b.c.d"`), `port`,
+`all`, `line`, `device`, `brkmsec`. The answer: `req`, `cmd`, `sts`, `ok`, `records` (each has `rec`: `gateway`, `listener`,
+`line`, `connection`, `reset`, `check`), and `count`, `cut`, `reason` when there are.
+
+```
+$ mosquitto_sub -h broker -t 't2r/gw1/reply' -v &
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"show gateway","req":"1"}'
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"show connections","req":"2"}'
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"reset connections","req":"3","id":5}'
+$ mosquitto_pub -h broker -t t2r/gw1/cmd \
+    -m '{"cmd":"send break","req":"4","line":0,"brkmsec":300}'
+# every gateway answers to its own reply topic
+$ mosquitto_pub -h broker -t t2r/all/cmd \
+    -m '{"cmd":"show_lines","req":"fleet1"}'
+# who is online
+$ mosquitto_sub -h broker -t 't2r/+/status' -v
+```
+
+While the broker is unreachable the gateway does not queue the state publications: they are skipped until it is connected again.
+
+`RESTART GATEWAY` works too: the settings file is checked first; a bad file gives an answer with `"ok":false` and `check`
+records and nothing restarts; with a good file the answer is sent and then the gateway restarts. Mind the security: the connection is not encrypted (no TLS in the
+Linux build), and anyone who can publish to a `cmd` topic can reset clients and restart the gateway: set a password and ACLs
+on the broker. More in the User Guide, 3.6 and 4.4. (The gateway also runs on the ESP32 board WT32-ETH01: the project
+`mbusgw-t2r-esp32`.)
 
 ## Coding style
 

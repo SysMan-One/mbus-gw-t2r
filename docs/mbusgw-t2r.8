@@ -9,6 +9,21 @@ mbusgw-t2r \- MODBUS TCP to RTU gateway
 Serve MODBUS TCP clients using serial RTU devices configured in the settings file.
 The DEB and RPM packages install a disabled systemd service.
 Configure the serial lines and listeners before enabling it.
+.PP
+MODBUS requests are served by a pool of network threads (the
+.B workers
+setting, 1..64, default 2) and one thread with a queue for each serial line:
+a slow or dead line delays only its own clients.
+.PP
+The optional
+.B mqtt
+group of the settings (uri, id, prefix, user, password, keepalive, status)
+makes the gateway take the commands of
+.BR mbus-ctl (8)
+as JSON from an MQTT broker (topics <prefix>/<id>/cmd and <prefix>/all/cmd;
+answers to <prefix>/<id>/reply).
+It needs a gateway built with libmosquitto (CMake option T2R_MQTT);
+see the User Guide, sections 3.5, 3.6 and 4.4.
 .SH OPTIONS
 .TP
 .BI /SETTINGS= file
