@@ -87,6 +87,9 @@
 **				or JSON (T2R$_CTL_ANS.json: s_ctl_put()/s_ctl_rec() append "name":value, s_ctl_tags[] - the tags
 **				by name); t2r$ctl_json() takes a JSON request, makes the TLV request of it and gives the JSON
 **				answer - the MQTT channel (T2R-MQTT) uses it. The TLV channel is not changed.
+**
+**	29-DEC-2026	CLD	V.01-06 (cont.) - JSON: the fields of a command which answers without a record (SEND BREAK)
+**				go into a record "result" (they were dropped: "records" was empty).
 **--
 */
 
@@ -437,8 +440,22 @@ static void	s_ctl_put (
 			memcpy(&a_ans->count, a_val, sizeof(uint32_t));
 			a_ans->jcount = 1;
 			}
-		else if ( (a_tag != T2R$K_CTL_TAG_REC) && a_ans->jrecs )
+		else if ( a_tag != T2R$K_CTL_TAG_REC )
+			{
+			/*
+			 * A command which answers by fields alone, with no record (SEND BREAK: device, brkmsec, relay): a record
+			 * "result" holds them - JSON has no place for a field outside an object of "records"
+			 */
+			if ( !a_ans->jrecs )
+				{
+				static const char l_result [] = "{\"rec\":\"result\"";
+
+				a_ans->jrecs++;
+				s_ctl_jput(a_ans, l_result, sizeof(l_result) - 1, 0);
+				}
+
 			s_ctl_jfield(a_ans, a_tag, a_type, a_val, a_valsz);
+			}
 
 		return;
 		}

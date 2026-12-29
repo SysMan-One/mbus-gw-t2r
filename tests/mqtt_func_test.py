@@ -130,7 +130,9 @@ serials = ( {{ device = "{sname}"; chars = "9600, 8, N, 1"; iotmo = 500; }} );
 
         m.pub('t2r/gw1/cmd', '{"cmd":"send break","req":"a5","line":0,"brkmsec":100}')
         j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == 'a5')
-        check('SEND BREAK line 0', j and j['ok'], j)
+        r0 = (j or {}).get('records', [{}])
+        check('SEND BREAK line 0', j and j['ok'] and r0 and r0[0].get('rec') == 'result' and r0[0].get('device') == sname
+              and r0[0].get('brkmsec') == 100, j)
 
         m.pub('t2r/gw1/cmd', '{"cmd":"format disk","req":"a6"}')
         j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == 'a6')
