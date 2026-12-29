@@ -1286,6 +1286,7 @@ socklen_t l_slen;
 T2R$_SESSION	*l_session, *l_back;
 pthread_t	l_tid;
 struct timespec	l_now_ts, l_check_ts = {0}, l_sweep_ts = {0};
+int64_t	l_tmo;
 const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec = (T2R$K_CHECK_MSEC % 1000) * 1000000L},
 	l_slice_ts = {.tv_sec = T2R$K_LOCK_SLICE_MSEC / 1000, .tv_nsec = (T2R$K_LOCK_SLICE_MSEC % 1000) * 1000000L};
 
@@ -1323,7 +1324,14 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 			s_pfd_all[l_nfds].revents = 0;
 			}
 
-		if ( 0 > (l_rc = poll(s_pfd_all, l_nfds, T2R$K_LOCK_SLICE_MSEC)) )	/* The sweep of the queues: a slice	*/
+		/*
+		 * Up to the next sweep of the line queues, at most a slice: an event just before it does not put it off
+		 */
+		clock_gettime(CLOCK_MONOTONIC, &l_now_ts);
+		l_tmo = ((int64_t) l_sweep_ts.tv_sec - l_now_ts.tv_sec) * 1000LL + (l_sweep_ts.tv_nsec - l_now_ts.tv_nsec) / 1000000L;
+		l_tmo = (l_tmo < 0) ? 0 : (l_tmo > T2R$K_LOCK_SLICE_MSEC) ? T2R$K_LOCK_SLICE_MSEC : l_tmo;
+
+		if ( 0 > (l_rc = poll(s_pfd_all, l_nfds, (int) l_tmo)) )
 			{
 			if ( errno == EINTR )
 				continue;

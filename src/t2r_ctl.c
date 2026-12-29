@@ -89,7 +89,8 @@
 **				answer - the MQTT channel (T2R-MQTT) uses it. The TLV channel is not changed.
 **
 **	29-DEC-2026	CLD	V.01-06 (cont.) - JSON: the fields of a command which answers without a record (SEND BREAK)
-**				go into a record "result" (they were dropped: "records" was empty).
+**				go into a record "result" (they were dropped: "records" was empty). A number of a JSON request out of the range of
+**				its tag (WORD 0..65535, LONGWORD 0..4294967295, no negative) is refused - it was cut to the field.
 **--
 */
 
@@ -1581,6 +1582,13 @@ struct in_addr	l_in;
 		if ( (l_def->type == TAG$K_BBLOCK) != (l_str != NULL) )
 			{
 			l_rc = s_ctl_fail(&l_wk->ans, "<%s> must be %s", l_def->name, l_str ? "a number" : "a string");
+			continue;
+			}
+
+		if ( (l_def->type == TAG$K_WORD) ? ((l_num < 0) || (l_num > 0xFFFF))	/* Not cut to the field: refused	*/
+			: (l_def->type == TAG$K_LONGWORD) ? ((l_num < 0) || (l_num > 0xFFFFFFFFLL)) : (l_num < 0) )
+			{
+			l_rc = s_ctl_fail(&l_wk->ans, "<%s> %" PRId64 " is out of range", l_def->name, l_num);
 			continue;
 			}
 

@@ -142,6 +142,10 @@ serials = ( {{ device = "{sname}"; chars = "9600, 8, N, 1"; iotmo = 500; }} );
         j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == 'a7')
         check('bad address -> reason', j and not j['ok'] and 'bad address' in j.get('reason', ''), j)
 
+        m.pub('t2r/gw1/cmd', '{"cmd":"reset connections","req":"a7b","port":70000,"addr":"127.0.0.1"}')
+        j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == 'a7b')
+        check('port out of range -> reason', j and not j['ok'] and 'out of range' in j.get('reason', ''), j)
+
         m.pub('t2r/gw1/cmd', '[1,2,3]')
         j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == '')
         check('not an object -> reason', j and not j['ok'], j)
