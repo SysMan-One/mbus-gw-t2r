@@ -16,7 +16,7 @@
 **						t2r$ctl_json() of T2R-CTL
 **	  <prefix>/all/cmd	(subscribed)	the same, for every gateway of the prefix
 **	  <base>/reply		(published)	the answer of a command, "req" of the command in it
-**	  <base>/status		(retained)	{"state": "online", ...}; the will of the client: {"state": "offline"}
+**	  <base>/status		(retained)	{"state": "online"}; the will of the client: {"state": "offline"}
 **	  <base>/state		(retained)	SHOW GATEWAY every <status> seconds
 **
 **	The commands run by the core of T2R-CTL (one at a time with mbus-ctl's): the same names, arguments, records.
@@ -31,6 +31,9 @@
 **  MODIFICATION HISTORY:
 **
 **	29-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - Initial revision.
+**
+**	29-DEC-2026	CLD	V.01-06 (cont.) - The state is not published while the broker is away (s_connected): the
+**				client library queued the QoS 1 publications for the whole outage.
 **--
 */
 
@@ -72,6 +75,7 @@ static char	s_topic_cmd [T2R$K_MQTT_TOPICSZ], s_topic_all [T2R$K_MQTT_TOPICSZ], 
 
 static pthread_t	s_state_tid;
 static int		s_started;
+static int		s_connected;						/* Atomic: the broker has the client now	*/
 #endif
 
 
@@ -163,7 +167,10 @@ int	l_restart;
 		{
 		memcpy(l_copy, l_req, sizeof(l_req));				/* t2r$ctl_json() unescapes in place	*/
 
-		if ( 1 & t2r$ctl_json(l_copy, sizeof(l_copy) - 1, &l_ans, &l_anslen, &l_restart) )
+		/*
+		 * Not while the broker is away: the client library would queue the QoS 1 publications for the whole outage
+		 */
+		if ( __atomic_load_n(&s_connected, __ATOMIC_RELAXED) && (1 & t2r$ctl_json(l_copy, sizeof(l_copy) - 1, &l_ans, &l_anslen, &l_restart)) )
 			{
 			s_mqtt_publish(s_topic_state, l_ans, l_anslen, 1);
 			free(l_ans);
@@ -222,6 +229,7 @@ char	l_topic [T2R$K_MQTT_TOPICSZ];
 	switch ( (esp_mqtt_event_id_t) a_id )
 		{
 		case	MQTT_EVENT_CONNECTED:
+			__atomic_store_n(&s_connected, 1, __ATOMIC_RELAXED);
 			$PUTMSG_FAO(T2R$__MQTTCONN, &g_mqtt.uri);
 			esp_mqtt_client_subscribe(s_client, s_topic_cmd, T2R$K_MQTT_QOS);
 			esp_mqtt_client_subscribe(s_client, s_topic_all, T2R$K_MQTT_QOS);
@@ -229,6 +237,7 @@ char	l_topic [T2R$K_MQTT_TOPICSZ];
 			break;
 
 		case	MQTT_EVENT_DISCONNECTED:
+			__atomic_store_n(&s_connected, 0, __ATOMIC_RELAXED);
 			$PUTMSG_FAO(T2R$__MQTTDISC, &g_mqtt.uri, 0);
 			break;
 
@@ -332,6 +341,7 @@ static void	s_mosq_connect (struct mosquitto *a_mosq, void *a_arg, int a_rc)
 		return;
 		}
 
+	__atomic_store_n(&s_connected, 1, __ATOMIC_RELAXED);
 	$PUTMSG_FAO(T2R$__MQTTCONN, &g_mqtt.uri);
 	mosquitto_subscribe(a_mosq, NULL, s_topic_cmd, T2R$K_MQTT_QOS);
 	mosquitto_subscribe(a_mosq, NULL, s_topic_all, T2R$K_MQTT_QOS);
@@ -340,6 +350,8 @@ static void	s_mosq_connect (struct mosquitto *a_mosq, void *a_arg, int a_rc)
 
 static void	s_mosq_disconnect (struct mosquitto *a_mosq, void *a_arg, int a_rc)
 {
+	__atomic_store_n(&s_connected, 0, __ATOMIC_RELAXED);
+
 	if ( a_rc && s_started )						/* 0: by mosquitto_disconnect()	*/
 		$PUTMSG_FAO(T2R$__MQTTDISC, &g_mqtt.uri, a_rc);
 }

@@ -174,6 +174,22 @@ serials = ( {{ device = "{sname}"; chars = "9600, 8, N, 1"; iotmo = 500; }} );
         j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == 'a9', tmo=10)
         check('commands after the restart', j and j['ok'], j)
 
+        # The broker goes away for 6 s (status = 2: 3 periods): the gateway reconnects by itself, the state of the
+        # outage is not queued - no burst of /state at the reconnect
+        broker.terminate(); broker.wait(5); m.close(); time.sleep(6)
+        broker = subprocess.Popen([f'{usr}/sbin/mosquitto', '-c', f'{d}/mosq.conf'], env=env,
+                                  stdout=open(f'{d}/mosq2.log', 'w'), stderr=subprocess.STDOUT)
+        time.sleep(0.5); m = Mqtt(usr, env)
+        j = m.wait('t2r/gw1/status', lambda j: j.get('state') == 'online', tmo=40)
+        check('reconnect after a broker outage', j is not None)
+        time.sleep(1.5)
+        with m.lock:
+            burst = sum(1 for l in m.lines if l.startswith('t2r/gw1/state '))
+        check('no queued state burst after the outage', burst <= 2, f'{burst} state messages in 1.5 s')
+        m.pub('t2r/gw1/cmd', '{"cmd":"show lines","req":"c1"}')
+        j = m.wait('t2r/gw1/reply', lambda j: j.get('req') == 'c1')
+        check('commands after the reconnect', j and j['ok'], j)
+
         gw.send_signal(signal.SIGKILL); gw.wait(5)
         j = m.wait('t2r/gw1/status', lambda j: j.get('state') == 'offline', tmo=60)
         check('will: offline after a crash', j is not None)
