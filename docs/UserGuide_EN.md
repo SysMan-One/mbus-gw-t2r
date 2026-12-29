@@ -380,10 +380,10 @@ How the gateway serves the MODBUS requests (listeners in the `MODBUS` mode):
    answer and gives it back to the client.
 4. A **slow or dead line** delays only its own clients. The clients of the other lines are
    served as usual.
-5. A client may go away while its request waits in the queue. Then the request is dropped and
-   the line is not used for it. The request is dropped when it comes to the head of the queue: always if
-   the client has reset the connection (RST) or hung up; if it has only closed its side (FIN), after
-   0.5 second of waiting.
+5. A client may go away while its request waits in the queue. Then its request is dropped, the line is not used for it, and its place
+   under `connlm` is free again. The dispatcher sweeps the queues every 0.5 second, so this happens before the turn comes:
+   an RST or a hangup is seen within half a second; a FIN once the request has waited 0.5 second in the queue
+   (so within about a second).
 
 Notes:
 
@@ -439,10 +439,9 @@ Rules:
 
 ### 3.7. Building the gateway with MQTT
 
-This is for those who build the gateway from the sources (the README, *Installation*). **The ready-made
-packages of 1.6.0 (`.deb`, `.rpm`, OpenWrt) are built without MQTT** (the release workflow does not install
-`libmosquitto-dev`): to use MQTT, build from the sources with `libmosquitto-dev` installed; the binary then
-needs `libmosquitto1` at run time (a build without MQTT needs nothing beyond libc). The MQTT
+**The ready-made packages of 1.6.0 (`.deb`, `.rpm`, OpenWrt) are built with MQTT** and need the library **libmosquitto** at run time. The `.deb` needs `libmosquitto1`: `apt` installs it by itself on Debian and Ubuntu (the `.deb` for `mips`, big-endian, is for an embedded rootfs without Debian packages: provide `libmosquitto.so.1` there by hand). The `.rpm` needs `libmosquitto.so.1`: on Fedora it is the package `mosquitto`; on Rocky and Alma 9 run `dnf install epel-release` first and take `mosquitto` from EPEL; on RHEL 9 enable CodeReady Builder and install `epel-release` from the EPEL site (see the EPEL documentation); on openSUSE the library package is `libmosquitto1`. The OpenWrt package needs `libmosquitto`, a name which `libmosquitto-nossl` and `libmosquitto-ssl` provide, and `apk` does not choose between them: install one of them first (see 4.2).
+
+The rest of this section is for those who build the gateway from the sources (the README, *Installation*). To build it with MQTT you need `libmosquitto-dev`; the binary then needs `libmosquitto1` at run time (a build without MQTT needs nothing beyond libc). The MQTT
 channel uses the library **libmosquitto**:
 
 ```
@@ -511,9 +510,11 @@ If numbers come back --- everything works, end to end.
 
 On an OpenWrt router install the package for your board from the Releases page (the
 architecture is the `DISTRIB_ARCH` line of `/etc/openwrt_release`): `.ipk` for OpenWrt 24.10,
-`.apk` for OpenWrt 25.12. The package needs nothing else, the router needs no network:
+`.apk` for OpenWrt 25.12. The package needs the library `libmosquitto`: first install `libmosquitto-nossl` (or `libmosquitto-ssl`) from the feeds, so the router needs a network for it. Then the package:
 
 ```
+# opkg update && opkg install libmosquitto-nossl
+# apk update && apk add libmosquitto-nossl
 # opkg install ./mbusgw-t2r_1.6.0-*_mipsel_24kc.ipk
 # apk add --allow-untrusted ./mbusgw-t2r_1.6.0-*_mipsel_24kc.apk
 ```
@@ -618,35 +619,17 @@ This works only if the `mqtt` group is set (3.6). The commands are the same as o
 **The topics.** `<prefix>` and `<id>` are the settings of the `mqtt` group (by default `t2r`
 and the host name):
 
-| Topic | Who publishes | What is in it |
-|-------|---------------|---------------|
-| `<prefix>/<id>/cmd` | you | A command for this gateway |
-| `<prefix>/all/cmd` | you | A command for **all** the gateways with this prefix |
-| `<prefix>/<id>/reply` | the gateway | The answer to a command |
-| `<prefix>/<id>/status` | the gateway | `{"state":"online"}` when it is up. `{"state":"offline"}` when it has stopped: if the gateway dies, the broker publishes this by itself (the "will"). Retained: a new subscriber gets the last one at once |
-| `<prefix>/<id>/state` | the gateway | The answer of `SHOW GATEWAY`, every `status` seconds. Retained |
+| Topic | Who publishes | Payload | Retained |
+|---|---|---|---|
+| `<prefix>/<id>/cmd` | you | A command for this gateway: a JSON object (see the attributes below) | no |
+| `<prefix>/all/cmd` | you | The same command for **all** the gateways with this prefix | no |
+| `<prefix>/<id>/reply` | the gateway | The answer to a command: a JSON object, `req` of the command in it | no |
+| `<prefix>/<id>/status` | the gateway | `{"state":"online"}` when it is up. `{"state":"offline"}` when it has stopped: if the gateway dies, the broker publishes this by itself (the "will") | yes: a new subscriber gets the last one at once |
+| `<prefix>/<id>/state` | the gateway | The answer of `show gateway` (`"req":"state"`), every `status` seconds; not published if `status` is 0 or the broker is away | yes |
 
-**A command** is a flat JSON object (no objects inside), at most 1024 octets; a longer one is
-dropped (`MQTTERR`, and no answer):
+Everything goes with QoS 1, both the publications of the gateway and its subscriptions. Do not publish a command with the retain flag: the broker would hand it to the gateway again after every reconnect.
 
-| Key | Meaning |
-|-----|---------|
-| `cmd` | The command: `SHOW GATEWAY`, `SHOW LINES`, `SHOW CONNECTIONS`, `RESET CONNECTIONS`, `RESTART GATEWAY`, `SEND BREAK`. Capital or small letters --- it does not matter; `_` may stand for a space (`show_lines`) |
-| `req` | Any text or number. The gateway writes it back into the answer, so you can match the answer to your command |
-| other keys | The arguments of the command: `id` (a connection number), `addr` (a client address, `"a.b.c.d"`), `port`, `all` (`1` --- all the clients), `line` (a number from `SHOW LINES`), `device` (a serial device, `"ttyUSB1"`), `brkmsec` (the length of a BREAK, in milliseconds) |
-
-**The answer** is a JSON object:
-
-| Key | Meaning |
-|-----|---------|
-| `req` | Your `req`, as it was |
-| `cmd` | The command which has been run |
-| `sts` | The status number; an odd number is a success |
-| `ok` | `true` or `false` |
-| `records` | A list of records, the same data as `mbus-ctl` shows. Every record has `rec`: `gateway`, `listener`, `line`, `connection`, `reset` or `check` |
-| `count` | How many clients were disconnected (for `RESET CONNECTIONS`) |
-| `cut` | `true` --- the answer did not fit and is cut |
-| `reason` | Why the command has failed (when `ok` is `false`), for example `unknown command <format disk>`, `bad address <10.0.0.300>` |
+**A command** is a flat JSON object of at most 1024 octets with the keys `cmd`, `req` and the arguments of the command; a longer one is dropped (`MQTTERR`, and no answer). **The answer** is a JSON object with the keys `req`, `cmd`, `sts`, `ok`, `records` and, when there are, `count`, `cut`, `reason`. Every key, every record and every value code is in the reference *The attributes of the MQTT commands and answers* at the end of this section.
 
 **Examples** with `mosquitto_pub` and `mosquitto_sub` (the package `mosquitto-clients`). The
 broker is `broker`; the gateway has `id = "gw1"`. If the broker wants a login, add
@@ -717,6 +700,180 @@ answer with `"ok":false` and `check` records, and nothing restarts. With a good 
 sent, and then the gateway restarts. After the restart the gateway shows `online` again.
 
 The log shows `MQTTSTART`, `MQTTCONN` (connected) and, at the restart by MQTT, `MQTTCMD`.
+
+#### The attributes of the MQTT commands and answers
+
+This is the full list of the keys the gateway reads in a command and writes into an answer. The names are exactly as in the JSON. Numbers are plain decimal numbers, texts are in double quotes.
+
+**The command.**
+
+- A command is a flat JSON object (no objects or arrays inside) of at most 1024 octets. A value is a text in double quotes, a number, `true` (it means 1), `false` or `null` (both mean 0).
+- The names of the keys may be written in any case (`CMD`, `Cmd`).
+- A key the gateway does not know (`unknown argument <x>`), a number where a text is needed or a text where a number is needed (`<id> must be a number`), a bad address (`bad address <10.0.0.300>`): the command is not run, the answer says why. A key which the gateway knows but the command does not use is ignored.
+- The numbers are checked: a negative number, or one which does not fit (`port` over 65535; `id`, `line`, `brkmsec`, `all` over 4294967295), is refused with `<port> 70000 is out of range`, and the command is not run. The command then checks the meaning: `port` 1..65535, `id` not 0, `line` must exist, `brkmsec` 100..5000.
+
+What every command takes and what it puts into the `records` of the answer:
+
+| Command | Arguments | Records of the answer |
+|---|---|---|
+| `show gateway` | none | `gateway`, then one `listener` for every listener |
+| `show lines` | none | one `line` for every serial line |
+| `show connections` | none | one `listener` for every listener, then one `connection` for every TCP client |
+| `reset connections` | one of `all`, `id`, `addr` (with `port`) | one `reset` for every client disconnected; the key `count` |
+| `restart gateway` | none | one `check` for every warning or error line of the settings check (none for a clean file); with `ok` true the gateway restarts after the answer |
+| `send break` | `device` or `line`; `brkmsec` | one `result`: what has been sent |
+
+The arguments:
+
+| Key | Type | Command | Meaning |
+|---|---|---|---|
+| `cmd` | text | all | The command: `show gateway`, `show lines`, `show connections`, `reset connections`, `restart gateway`, `send break`. Any case; `_` may stand for a space (`show_lines`). Without it: `no "cmd" in the request` |
+| `req` | text or number | all | Any text (up to 63 octets) or number. The gateway writes it back into the answer as the text, so you can match the answer to your command. `"`, `\` and the control characters in it become `_` |
+| `id` | number | `reset connections` | The number of one connection: the `id` of a `connection` record. Not 0 |
+| `addr` | text `"a.b.c.d"` | `reset connections` | The address of the clients to disconnect: all the connections from it (a bad address: `bad address <...>`) |
+| `port` | number 1..65535 | `reset connections` | Used with `addr` only: disconnect just the client of this address with this port |
+| `all` | number | `reset connections` | Not 0 (or `true`): disconnect all the clients. 0 is the same as no `all` |
+| `line` | number | `send break` | The number of the serial line: the `line` of a `line` record, from 0 |
+| `device` | text | `send break` | The serial line by its device: as in the settings (`"/dev/ttyUSB1"`) or the last part of it (`"ttyUSB1"`). If it fits more than one line, the answer says so: give the whole name or `line`. Wins over `line` |
+| `brkmsec` | number 100..5000 | `send break` | The length of the BREAK in milliseconds. Default: 300. It is rounded up to a multiple of 100 |
+
+`reset connections` takes the first selector it finds, in this order: `all`, `id`, `addr`; without any of them the answer is `which connection? Give an id, an address, address:port or ALL`.
+
+**The answer** is always a JSON object. The keys come in this order:
+
+| Key | Type | When | Meaning |
+|---|---|---|---|
+| `req` | text | always | Your `req` as text; an empty text if there was none |
+| `cmd` | text | always | The command which has been run, in capitals with a space: `SHOW LINES`. `?` if no command has been run: an unknown command, a bad argument, a bad request |
+| `sts` | number | always | The status of the command: an odd number is a success (1), an even one is a failure (2) |
+| `ok` | true or false | always | `true` when `sts` is odd |
+| `records` | list | always | The records, the same data as `mbus-ctl` shows. May be empty. Every record is an object whose first key is `rec`: `gateway`, `listener`, `line`, `connection`, `reset`, `check` or `result` |
+| `count` | number | `reset connections`, success | How many clients have been disconnected |
+| `cut` | `true` | only if it happened | The answer did not fit (about 16 KB): the records after this point are left out (whole records only) |
+| `reason` | text | only if `ok` is false | Why the command has failed, for a human: do not parse it |
+
+The usual reasons: `unknown command <x>`, `unknown argument <x>`, `no "cmd" in the request`, `not a flat JSON object`, `no connection matches <id or address>`, `no serial line <x>, see SHOW LINES`, `duration N msec is out of 100..5000`, `device <x> is absent`, `the settings check has failed, the gateway goes on as it is` (with the `check` records).
+
+**The records.** Every record is an object; the first key is `rec`, the other fields follow in the order of the tables below. A number is never negative. Time is in seconds since the Epoch (01-JAN-1970 00:00:00 UTC): `date -d @1798559352`. An address is a text `"a.b.c.d"`.
+
+`rec` = `gateway` (`show gateway`, one record):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `ident` | text |  | The version of the gateway, `V.01-06` |
+| `rev` | text |  | The revision of the code, `01.06.00` |
+| `arch` | text |  | The architecture the gateway is built for, `x86_64` |
+| `pid` | number |  | The process id |
+| `started` | number | seconds since the Epoch | When the gateway started |
+| `now` | number | seconds since the Epoch | The time of the answer; `now` - `started` is the uptime |
+| `settings` | text |  | The settings file |
+| `control` | text |  | The socket file of `mbus-ctl`; an empty text with `/control=NONE` |
+| `lines` | number | pieces | The serial lines |
+| `listeners` | number | pieces | The listeners (TCP ports) |
+| `up` | number | pieces | The listeners which listen now |
+| `connections` | number | pieces | The TCP clients connected now (all the modes) |
+
+`rec` = `listener` (`show gateway` and `show connections`, one for every listener, in the order of the settings):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `lsn` | number |  | The number of the listener, from 0 |
+| `addr` | text |  | The address it listens on (`0.0.0.0` --- any) |
+| `port` | number |  | The TCP port |
+| `mode` | number | code | 0 `MODBUS`, 1 `RAW`, 2 `TELNET` |
+| `target` | text |  | The serial device of the listener |
+| `state` | number | code | 0 `DOWN` (no listening socket), 1 `UP` (listens) |
+| `connlm` | number | clients | The most clients at the same time (`connlm`) |
+| `idletmo` | number | seconds | The idle time after which a silent client is disconnected (`idletmo`) |
+| `sessions` | number | clients | The clients connected now |
+| `accepted` | number | connections | Accepted since the start |
+| `rejected` | number | connections | Refused since the start: over `connlm` |
+
+`rec` = `line` (`show lines`, one for every serial line, in the order of the settings):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `line` | number |  | The number of the line, from 0 (the `line` argument of `send break`) |
+| `device` | text |  | The serial device |
+| `baud` | number | bit/s | The speed |
+| `databits` | number | bits | Data bits, 5..8 |
+| `parity` | text |  | `"N"` none, `"E"` even, `"O"` odd |
+| `stopbits` | number | bits | Stop bits, 1 or 2 |
+| `iotmo` | number | milliseconds | The time to wait for the answer of a device (`iotmo`) |
+| `lategd` | number | milliseconds | How long the line is listened to after a failed request (`lategd`) |
+| `rs485` | number | 0 or 1 | 1: the kernel drives the RS-485 direction (`rs485`) |
+| `addts` | number | 0 or 1 | 1: the Time Stamp pseudo device is on, a time stamp is added to the answers (`ts_enabled`, chapter 6) |
+| `state` | number | code | 2 `CLOSED` (no listener has opened the line), 3 `ABSENT` (the device is absent or lost), 4 `OPEN` |
+| `listeners` | number | pieces | How many listeners use this line |
+| `sessions` | number | clients | The clients connected to this line now |
+
+`rec` = `connection` (`show connections`, one for every TCP client):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `id` | number |  | The number of the connection (the `id` argument of `reset connections`; `Id` in `mbus-ctl`) |
+| `sd` | number |  | The socket number (`[#8]` in the log lines of this client) |
+| `lsn` | number |  | The listener the client is connected to |
+| `mode` | number | code | The mode of that listener: 0 `MODBUS`, 1 `RAW`, 2 `TELNET` |
+| `addr` | text |  | The address of the client |
+| `port` | number |  | The TCP port of the client |
+| `since` | number | seconds since the Epoch | When the client has connected |
+| `reset` | number | 0 or 1 | 1: the connection is being disconnected by `reset connections` |
+| `nreq` | number | requests | MODBUS requests received. Always 0 for `RAW` and `TELNET` |
+| `nans` | number | answers | MODBUS answers sent. Always 0 for `RAW` and `TELNET` |
+| `nerr` | number | pieces | The answers with a MODBUS exception plus the requests which broke the connection. Always 0 for `RAW` and `TELNET` |
+| `nrx` | number | octets | Octets received from the client (`RAW`, `TELNET`: those which went to the line) |
+| `ntx` | number | octets | Octets sent to the client (`RAW`, `TELNET`: those which came from the line) |
+
+`rec` = `reset` (`reset connections`, one for every client disconnected):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `id` | number |  | The number of the connection |
+| `addr` | text |  | The address of the client |
+| `port` | number |  | The TCP port of the client |
+
+`rec` = `check` (`restart gateway`, one for every warning or error line of the settings check):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `text` | text |  | The log line as the gateway prints it: the time, the process id, `[module\routine:line]` and the message with `-W-`, `-E-` or `-F-` (`%CFG-E-SYNTAX, ...`, `%T2R-E-CFGREJECT, ...`; see 7.1 and 7.2) |
+
+`rec` = `result` (`send break`, one record):
+
+| Field | Type | Unit | Meaning |
+|---|---|---|---|
+| `device` | text |  | The serial device the BREAK has been sent to |
+| `brkmsec` | number | milliseconds | The length of the BREAK which has been sent: the asked one rounded up to a multiple of 100 |
+| `relay` | number | 0 or 1 | 1: the BREAK was sent by the RAW or TELNET session of the line (after the data of the client); 0: by the gateway itself |
+
+The value codes in one place:
+
+| Field | Value | Meaning |
+|---|---|---|
+| `mode` (`listener`, `connection`) | 0 / 1 / 2 | `MODBUS` / `RAW` / `TELNET` |
+| `state` (`listener`) | 0 / 1 | `DOWN` / `UP` |
+| `state` (`line`) | 2 / 3 / 4 | `CLOSED` / `ABSENT` / `OPEN` |
+| `parity` (`line`) | `"N"` / `"E"` / `"O"` | none / even / odd |
+| `rs485`, `addts`, `reset`, `relay` | 0 / 1 | no / yes |
+
+The answers as they come (the real text is one line; it is wrapped here). A line:
+
+```
+{"req":"1","cmd":"SHOW LINES","sts":1,"ok":true,"records":[
+  {"rec":"line","line":0,"device":"/dev/ttyUSB0","baud":9600,
+   "databits":8,"parity":"E","stopbits":1,"iotmo":300,"lategd":150,
+   "rs485":0,"addts":0,"state":4,"listeners":1,"sessions":0}]}
+```
+
+A client disconnected, and a refusal:
+
+```
+{"req":"2","cmd":"RESET CONNECTIONS","sts":1,"ok":true,"records":[
+  {"rec":"reset","id":2,"addr":"127.0.0.1","port":52480}],"count":1}
+{"req":"3","cmd":"RESET CONNECTIONS","sts":2,"ok":false,"records":[],
+ "reason":"no connection matches <127.0.0.1:1>"}
+```
 
 ## 5. Reading the log
 

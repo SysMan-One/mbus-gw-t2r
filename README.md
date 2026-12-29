@@ -60,10 +60,10 @@ A easy-to-use TCP-to-RTU gateway for MODBUS protocol is supposed to be used as a
   - **The request pool.** Before, every MODBUS TCP client had a thread of its own. Now a dispatcher thread, a pool
     of network worker threads (the `workers` setting, 1..64, default 2) and one thread with a queue for each serial line
     serve all the clients. The requests of one line run in turn (FIFO); a slow or dead line delays only its own clients;
-    a client which disconnects while its request waits in the queue is dropped when its request comes to the head of the queue, without using the line (at once seen on RST or hangup, after 0.5 s of waiting on FIN). RAW and TELNET sessions keep
+    a client which disconnects while its request waits in the queue is dropped, and its `connlm` slot freed, without using the line and before its turn comes: the dispatcher sweeps the queues every 0.5 s, so an RST or a hangup is seen within half a second, a FIN once the request has waited 0.5 s in the queue (within about a second). RAW and TELNET sessions keep
     one thread each.
   - **The MQTT control channel** (the optional `mqtt` group of the settings): the commands of `mbus-ctl` as JSON over
-    an MQTT broker. It needs libmosquitto at build time (see *Installation*). `mbus-ctl` works as before.
+    an MQTT broker. It needs libmosquitto (see *Installation*). `mbus-ctl` works as before.
   - New messages: `POOLSTART`, `POOLERR`, `MQTTSTART`, `MQTTCONN`, `MQTTDISC`, `MQTTERR`, `MQTTCMD`, `MQTTOFF`, `MQTTURI`.
 
 ###	When to choose mbusgw-t2r over mbusd
@@ -83,7 +83,7 @@ point. Both translate MODBUS TCP to RTU; the differences which matter in practic
     reading exercise, not a guessing one.
   - **The extras.** Several TCP ports per one line, several lines per one process, the
     built-in Time Stamp pseudo device, the RS-485 kernel direction control --- all in a
-    ~100 KB binary that needs nothing beyond libc (without MQTT, see below).
+    ~100 KB binary that needs nothing beyond libc and libmosquitto (libc alone in a build without MQTT).
 
 If mbusd already serves you well --- keep it. If you are squeezing the most out of a busy
 RS-485 line on a small box, or you are tired of guessing why a request failed --- this
@@ -105,8 +105,8 @@ the `errno` of a failed system call, the allowed range of a misconfigured parame
 is designed to be grepped by the code and to make the troubleshooting a reading exercise,
 not a guessing one --- see the User Guide, Chapter 7.
 
-**Small footprint.** A single process; no runtime dependencies beyond libc (a build with the optional MQTT
-channel also needs libmosquitto1 at run time). The binary is
+**Small footprint.** A single process; no runtime dependencies beyond libc and libmosquitto (the optional MQTT
+channel; a build without MQTT needs libc only). The binary is
 about 100 KB; the StarLet set and yaLIBCFG are linked statically. There are no busy loops
 anywhere: all the waiting is `poll()`-driven, so an idle gateway consumes practically zero
 CPU. A MODBUS TCP session has no thread of its own (V.01-06): a small pool of network threads
@@ -161,8 +161,8 @@ $ sudo apt install build-essential cmake git gzip
 For the optional MQTT control channel (V.01-06) add the **libmosquitto** development package:
 `sudo apt install libmosquitto-dev` (to run the gateway: `libmosquitto1`). Without it the gateway is
 built without MQTT, see *Step 4*. Note: the ready-made packages of 1.6.0 (`.deb`, `.rpm`, OpenWrt) are built
-**without** MQTT (the release workflow does not install `libmosquitto-dev`); to use MQTT, build from the sources
-with `libmosquitto-dev` installed (the binary then needs `libmosquitto1` at run time).
+**with** MQTT and need libmosquitto at run time (see *Installation*, the packages: `libmosquitto1` for the `.deb`,
+`libmosquitto.so.1` for the `.rpm`, `libmosquitto-nossl` or `libmosquitto-ssl` for OpenWrt); to build from the sources with MQTT, install `libmosquitto-dev`.
 
 ####	Step 2. Install the StarLet package
 
@@ -298,7 +298,7 @@ A release is tagged with the `__IDENT__` of the head module itself, with no "v" 
 Every release tag on GitHub (`v0.13.5` and later) gets `.deb` packages for amd64 and arm64 at
 https://github.com/napilab/mbus-gw-t2r/releases. They are built on Debian 12 and need glibc 2.34
 or newer only (tested on Debian 12, Debian 13 and Ubuntu 24.04); StarLet and yaLIBCFG are linked
-statically. Current packages put the binaries in `/usr/sbin/`, settings in `/etc/mbusgw-t2r/`,
+statically. The package depends on `libmosquitto1` (the MQTT channel); on Debian and Ubuntu `apt` installs it together with the package. Current packages put the binaries in `/usr/sbin/`, settings in `/etc/mbusgw-t2r/`,
 documentation in `/usr/share/doc/mbusgw-t2r/`, and installs the systemd unit
 `mbusgw-t2r.service`, which is installed **disabled** - tune the settings first:
 
@@ -325,12 +325,12 @@ The `.deb` for **mipsel** and **mips64el** (`v0.13.6` and later) is a cross buil
 (Debian 13 has no MIPS ports); it is installed the same way. The same holds for the `.deb` for
 **armhf** and **mips** (big endian) of the releases after the one with the `.rpm` packages below;
 Debian 12 has no `mips` any more, so that `.deb` is not for a Debian install but for an embedded
-rootfs with glibc 2.34 or newer. It is only started under qemu-user before the release.
+rootfs with glibc 2.34 or newer. It is only started under qemu-user before the release. There is no Debian package system on such a rootfs: provide `libmosquitto.so.1` by hand.
 
 The `.rpm` packages (RHEL/Rocky 9, Fedora, openSUSE and the like; glibc 2.34 or newer) are
 attached to the releases made after this text was written: `x86_64`, `aarch64`, `armv7hl`, `mips`,
 `mipsel` and `mips64el`. The layout is the same as of the `.deb`; the configuration files are
-`%config(noreplace)`, the unit is installed disabled:
+`%config(noreplace)`, the unit is installed disabled. The package needs `libmosquitto.so.1`: on Fedora it is the package `mosquitto`; on Rocky and Alma 9 run `sudo dnf install epel-release` first and take `mosquitto` from EPEL; on RHEL 9 enable CodeReady Builder and install `epel-release` from the EPEL site (see the EPEL documentation); on openSUSE the library package is `libmosquitto1`. Install it before the package:
 
 ```
 $ sudo dnf install ./mbusgw-t2r-1.6.0-1.x86_64.rpm
@@ -348,10 +348,12 @@ From `v0.13.6` on, a release also has OpenWrt packages for `mips_24kc` (ath79 an
 big-endian MIPS boards), `mipsel_24kc` (ramips: MT7621, MT7628/MT7688), `aarch64_cortex-a53`,
 `arm_cortex-a7`, `arm_cortex-a7_neon-vfpv4` (ipq40xx, sunxi) and `x86_64`: an `.ipk` for
 OpenWrt 24.10 and an `.apk` for OpenWrt 25.12. Your board's package architecture is the
-`DISTRIB_ARCH` line of `/etc/openwrt_release`. StarLet and yaLIBCFG are linked statically: the
-package has no dependencies (it is built without MQTT), the router needs no network for the install:
+`DISTRIB_ARCH` line of `/etc/openwrt_release`. StarLet and yaLIBCFG are linked statically; the
+package needs the library `libmosquitto`, a name provided by `libmosquitto-nossl` and `libmosquitto-ssl`; `apk` does not choose between them, so install one of them first (the router needs a network for it), then the package:
 
 ```
+# opkg update && opkg install libmosquitto-nossl			# OpenWrt 24.10
+# apk update && apk add libmosquitto-nossl			# OpenWrt 25.12
 # opkg install ./mbusgw-t2r_1.6.0-*_mipsel_24kc.ipk			# OpenWrt 24.10
 # apk add --allow-untrusted ./mbusgw-t2r_1.6.0-*_mipsel_24kc.apk	# OpenWrt 25.12
 ```
@@ -675,7 +677,11 @@ Topics (`<prefix>` and `<id>` are from the settings; defaults `t2r` and the host
 A command is a flat JSON object of at most 1024 octets: `cmd` is a command of `mbus-ctl` (any case, `_` for a space),
 `req` is any text, which the answer repeats, the other keys are the arguments: `id`, `addr` (`"a.b.c.d"`), `port`,
 `all`, `line`, `device`, `brkmsec`. The answer: `req`, `cmd`, `sts`, `ok`, `records` (each has `rec`: `gateway`, `listener`,
-`line`, `connection`, `reset`, `check`), and `count`, `cut`, `reason` when there are.
+`line`, `connection`, `reset`, `check`, `result`), and `count`, `cut`, `reason` when there are.
+
+The arguments by command: `reset connections` takes one of `all`, `id`, `addr` (with `port`); `send break` takes `device` or `line`, and `brkmsec` (100..5000 ms,
+default 300); the other commands take none. All the topics are QoS 1; `status` and `state` are retained. Every key, the fields of every record
+and the value codes (`mode`, `state`, `parity`) are in the User Guide, 4.4, *The attributes of the MQTT commands and answers*.
 
 ```
 $ mosquitto_sub -h broker -t 't2r/gw1/reply' -v &
