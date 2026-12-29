@@ -58,7 +58,7 @@ jobs:
           SUDO=; [ "$(id -u)" = 0 ] || SUDO=sudo # No sudo in the Debian image
           $SUDO apt-get update
           $SUDO apt-get install --yes --no-install-recommends build-essential cmake \
-            git ca-certificates python3 file
+            git ca-certificates python3 file libmosquitto-dev mosquitto mosquitto-clients
 
       - uses: actions/checkout@v5
 
@@ -83,7 +83,7 @@ jobs:
 
       - name: Build the gateway
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet;$RUNNER_TEMP/yalibcfg"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet;$RUNNER_TEMP/yalibcfg" -DT2R_MQTT=ON
           cmake --build build -j "$(nproc)"
           file build/mbusgw-t2r build/mbus-ctl
           out=$(build/mbusgw-t2r 2>&1 || true)
@@ -93,6 +93,15 @@ jobs:
 
       - name: Test the parse routines (ctest)
         run: cd build && ctest --output-on-failure
+
+      - name: Test the request pool (tests/pool_func_test.py - a dead line, abandoned requests)
+        run: |
+          python3 tests/pool_func_test.py build/mbusgw-t2r --workers 2 --clients 8 --requests 20
+          python3 tests/pool_func_test.py build/mbusgw-t2r --workers 2 --clients 8 --requests 20 --dead 6 --max-sec 20
+          python3 tests/pool_func_test.py build/mbusgw-t2r --clients 4 --requests 10 --abandon 8
+
+      - name: Test the MQTT channel (tests/mqtt_func_test.py, a local mosquitto)
+        run: python3 tests/mqtt_func_test.py build /usr
 
       - name: Test the field reports (tests/issues_test.py)
         run: python3 tests/issues_test.py --gw build/mbusgw-t2r all

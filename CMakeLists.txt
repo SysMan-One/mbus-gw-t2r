@@ -161,6 +161,10 @@
 #
 #	29-DEC-2026	CLD	V.01-06: the request pool (<workers>) and the MQTT channel: src/t2r_mqtt.c, T2R_MQTT (AUTO/ON/OFF)
 #				links libmosquitto when it is found (T2R_MQTT_MOSQUITTO).
+#
+#	29-DEC-2026	CLD	V.01-06 (cont.): the packages with the MQTT channel depend on libmosquitto: the .deb by
+#				dpkg-shlibdeps, or "libmosquitto1 (>= 2.0)" with T2R_DEB_SHLIBDEPS=OFF; the .rpm requires
+#				libmosquitto.so.1 (its soname, the dependency scan is off).
 #--
 
 cmake_minimum_required (VERSION 3.10)
@@ -288,6 +292,7 @@ if (NOT T2R_MQTT STREQUAL "OFF")
 		target_compile_definitions (${T2R_TARGET} PRIVATE T2R_MQTT_MOSQUITTO=1)
 		target_include_directories (${T2R_TARGET} PRIVATE ${MOSQUITTO_INCLUDE_DIR})
 		target_link_libraries (${T2R_TARGET} ${MOSQUITTO_LIBRARY})
+		set (T2R_HAVE_MQTT ON)						# The packages depend on libmosquitto
 		message (STATUS "MQTT channel: libmosquitto ${MOSQUITTO_LIBRARY}")
 	elseif (T2R_MQTT STREQUAL "ON")
 		message (FATAL_ERROR "T2R_MQTT=ON: libmosquitto (mosquitto.h, libmosquitto) is not found")
@@ -467,6 +472,10 @@ if (T2R_DEB_SHLIBDEPS)
 else ()
 	set (CPACK_DEBIAN_PACKAGE_SHLIBDEPS	OFF)
 	set (CPACK_DEBIAN_PACKAGE_DEPENDS	"libc6 (>= 2.34)")
+
+	if (T2R_HAVE_MQTT)							# With the scan dpkg-shlibdeps finds it
+		string (APPEND CPACK_DEBIAN_PACKAGE_DEPENDS ", libmosquitto1 (>= 2.0)")
+	endif ()
 endif ()
 set (CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
 	${CMAKE_CURRENT_BINARY_DIR}/deb/conffiles
@@ -502,6 +511,16 @@ set (CPACK_RPM_PACKAGE_GROUP		"Applications/Communications")
 set (CPACK_RPM_PACKAGE_URL		"https://github.com/napilab/mbus-gw-t2r")
 set (CPACK_RPM_PACKAGE_AUTOREQPROV	OFF)
 set (CPACK_RPM_PACKAGE_REQUIRES		"glibc >= 2.34")
+
+#	V.01-06: with the MQTT channel libmosquitto is the second run-time requirement - by its soname, which every rpm
+#	distribution provides (Fedora: mosquitto; RHEL/Rocky: mosquitto of EPEL)
+if (T2R_HAVE_MQTT)
+	if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+		string (APPEND CPACK_RPM_PACKAGE_REQUIRES ", libmosquitto.so.1()(64bit)")
+	else ()
+		string (APPEND CPACK_RPM_PACKAGE_REQUIRES ", libmosquitto.so.1")
+	endif ()
+endif ()
 set (CPACK_RPM_POST_INSTALL_SCRIPT_FILE		${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/post)
 set (CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE	${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/preun)
 set (CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE	${CMAKE_CURRENT_SOURCE_DIR}/cmake/rpm/postun)

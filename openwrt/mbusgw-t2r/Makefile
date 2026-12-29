@@ -42,12 +42,13 @@ PKG_INSTALL:=1
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
 
-CMAKE_OPTIONS += -DT2R_TESTS=OFF
+CMAKE_OPTIONS += -DT2R_TESTS=OFF -DT2R_MQTT=ON
 
 define Package/mbusgw-t2r
   SECTION:=net
   CATEGORY:=Network
   TITLE:=A yet another gateway for MODBUS (TCP to RTU)
+  DEPENDS:=+libmosquitto
   URL:=https://github.com/napilab/mbus-gw-t2r
 endef
 

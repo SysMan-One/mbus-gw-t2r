@@ -141,7 +141,9 @@
 **				the thread of the line (s_net_line(), one per line of a MODBUS listener) runs the requests one by
 **				one (s_net_exec()) and sends the answer. A slow or dead line holds only its own queue. The request
 **				of a client which has gone while it was queued is dropped by the rule of the wait for the line
-**				lock (V.01-01ECO01): an RST or a hangup always, a FIN after T2R$K_LOCK_SLICE_MSEC of the wait.
+**				lock (V.01-01ECO01): an RST or a hangup always, a FIN after T2R$K_LOCK_SLICE_MSEC of the wait - at
+**				its turn, and by the dispatcher every T2R$K_LOCK_SLICE_MSEC (s_net_line_sweep()): the <connlm> slot
+**				of a client which has gone is free at once, as with the line lock wait of V.01-05.
 **--
 */
 
@@ -776,6 +778,100 @@ int	l_rc;
 
 
 /*
+ *   DESCRIPTION: Has the client of a session in a line queue gone? The rule of the wait for the line lock (s_tty_peer_gone()
+ *	of T2R-TTY, V.01-01ECO01): an RST, a hangup or an error of the socket always; a FIN only after T2R$K_LOCK_SLICE_MSEC
+ *	of the wait (a half-closed client which waits for its answer on a quick line gets it). Data in the socket (a request
+ *	sent ahead) is not a verdict. Nothing is read: a peek.
+ *
+ *   INPUTS:
+ *	a_session:	A session in PDU_ENQD: .sd, .lq_ts - since when it waits
+ *
+ *   RETURNS:
+ *	1 - gone, 0 - not (yet)
+ */
+static int	s_net_client_gone (
+		T2R$_SESSION	*a_session
+		)
+{
+struct pollfd	l_pfd = {.fd = a_session->sd, .events = POLLIN};
+struct timespec	l_now;
+int64_t	l_waited;
+int	l_rc;
+uint8_t	l_octet;
+
+	if ( 0 >= poll(&l_pfd, 1, 0) )
+		return	0;							/* Nothing has come (an error of poll() - not a verdict) */
+
+	if ( l_pfd.revents & (POLLERR | POLLHUP | POLLNVAL) )
+		return	1;
+
+	if ( !(l_rc = (int) recv(a_session->sd, &l_octet, sizeof(l_octet), MSG_PEEK | MSG_DONTWAIT)) )
+		{
+		clock_gettime(CLOCK_MONOTONIC, &l_now);
+		l_waited = ((int64_t) l_now.tv_sec - a_session->lq_ts.tv_sec) * 1000LL + (l_now.tv_nsec - a_session->lq_ts.tv_nsec) / 1000000L;
+
+		return	l_waited >= T2R$K_LOCK_SLICE_MSEC;			/* A FIN: gone or half-closed	*/
+		}
+
+	return	(0 > l_rc) && (errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR);
+}
+
+
+
+/*
+ *   DESCRIPTION: For the dispatcher, every T2R$K_LOCK_SLICE_MSEC: the sessions of the line queues whose clients have gone
+ *	(s_net_client_gone()) leave their queues and end - their <connlm> slots are free at once, not when their turn comes
+ *	(as a waiter of the line lock of V.01-05 noticed it within a slice). The sessions end after s_pool_lock is released.
+ *
+ *   IMPLICIT INPUTS/OUTPUTS:
+ *	g_serials[].lq_head, .lq_tail
+ *
+ *   RETURNS:
+ *	NONE
+ */
+static void	s_net_line_sweep (void)
+{
+T2R$_SESSION *l_gone = NULL, *l_prev, *l_s, *l_next;
+
+	pthread_mutex_lock(&s_pool_lock);
+
+	for (int i = 0; i < g_serials_nr; i++)
+		{
+		for (l_prev = NULL, l_s = g_serials[i].lq_head; l_s; l_s = l_next)
+			{
+			l_next = l_s->q_next;
+
+			if ( !s_net_client_gone(l_s) )
+				{
+				l_prev = l_s;
+				continue;
+				}
+
+			if ( l_prev )						/* Out of the queue ...		*/
+				l_prev->q_next = l_next;
+			else	g_serials[i].lq_head = l_next;
+
+			if ( g_serials[i].lq_tail == l_s )
+				g_serials[i].lq_tail = l_prev;
+
+			l_s->q_next = l_gone;					/* ... into the list to end	*/
+			l_gone = l_s;
+			}
+		}
+
+	pthread_mutex_unlock(&s_pool_lock);
+
+	for ( ; l_gone; l_gone = l_next)
+		{
+		l_next = l_gone->q_next;
+		$PUTMSG_FAO(T2R$__PEERCLOSE, l_gone->sd);
+		s_net_sess_end (l_gone);
+		}
+}
+
+
+
+/*
  *   DESCRIPTION: Run the request of a session on its line, for the thread of the line: MBAP -> RTU, t2r$tty_exec_req()
  *	(the wait for the line and its answer), RTU -> MBAP, then the answer is sent without blocking (the rest, if any,
  *	on POLLOUT by the dispatcher and a worker). The MODBUS logic of an exchange is that of V.01-05.
@@ -798,23 +894,13 @@ static int	s_net_exec (
 {
 int	l_rc;
 T2R$_DESC *l_netbuf_dsc = (T2R$_DESC *) &a_session->netbuf;
-uint8_t	l_excode, l_octet;
-struct pollfd	l_pfd = {.fd = a_session->sd, .events = POLLIN};
-struct timespec	l_now;
-int64_t	l_waited;
+uint8_t	l_excode;
 
 	/*
 	 * A client which has gone while its request was in the queue is not served - the line is not used for an answer
-	 * nobody will read, the session ends and frees its <connlm> slot. The rule of the wait for the line lock
-	 * (s_tty_peer_gone() of T2R-TTY, V.01-01ECO01): an RST or a hangup always; a FIN only after a wait of
-	 * T2R$K_LOCK_SLICE_MSEC at least - a half-closed client which waits for its answer on a quick line gets it.
+	 * nobody will read, the session ends (s_net_client_gone(): the rule of the wait for the line lock)
 	 */
-	clock_gettime(CLOCK_MONOTONIC, &l_now);
-	l_waited = ((int64_t) l_now.tv_sec - a_session->lq_ts.tv_sec) * 1000LL + (l_now.tv_nsec - a_session->lq_ts.tv_nsec) / 1000000L;
-
-	if ( (0 < poll(&l_pfd, 1, 0)) && ((l_pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
-		|| (!(l_rc = (int) recv(a_session->sd, &l_octet, sizeof(l_octet), MSG_PEEK | MSG_DONTWAIT)) && (l_waited >= T2R$K_LOCK_SLICE_MSEC))
-		|| ((0 > l_rc) && (errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR))) )
+	if ( s_net_client_gone(a_session) )
 		return	$PUTMSG_FAO(T2R$__PEERCLOSE, a_session->sd), STS$K_WARN;
 
 	a_wb->req.sz = a_wb->resp.sz = sizeof(a_wb->req.data);
@@ -1199,8 +1285,9 @@ struct sockaddr_in	l_sk = {0};
 socklen_t l_slen;
 T2R$_SESSION	*l_session, *l_back;
 pthread_t	l_tid;
-struct timespec	l_now_ts, l_check_ts = {0};
-const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec = (T2R$K_CHECK_MSEC % 1000) * 1000000L};
+struct timespec	l_now_ts, l_check_ts = {0}, l_sweep_ts = {0};
+const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec = (T2R$K_CHECK_MSEC % 1000) * 1000000L},
+	l_slice_ts = {.tv_sec = T2R$K_LOCK_SLICE_MSEC / 1000, .tv_nsec = (T2R$K_LOCK_SLICE_MSEC % 1000) * 1000000L};
 
 	while ( !g_exit_flag )
 		{
@@ -1236,7 +1323,7 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 			s_pfd_all[l_nfds].revents = 0;
 			}
 
-		if ( 0 > (l_rc = poll(s_pfd_all, l_nfds, T2R$K_CHECK_MSEC)) )
+		if ( 0 > (l_rc = poll(s_pfd_all, l_nfds, T2R$K_LOCK_SLICE_MSEC)) )	/* The sweep of the queues: a slice	*/
 			{
 			if ( errno == EINTR )
 				continue;
@@ -1249,6 +1336,12 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 			$PUTMSG_FAO(T2R$__SYSERR, "read(eventfd)", -1, errno);
 
 		clock_gettime(CLOCK_MONOTONIC, &l_now_ts);
+
+		if ( 0 <= __util$cmp_time (&l_now_ts, &l_sweep_ts) )		/* The gone clients of the line queues	*/
+			{
+			__util$add_time (&l_now_ts, &l_slice_ts, &l_sweep_ts);
+			s_net_line_sweep ();
+			}
 
 		/*
 		 * The serial lines: a hangup of an idle one (an USB adapter has gone), the reopen of an

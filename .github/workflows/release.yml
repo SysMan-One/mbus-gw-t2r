@@ -94,6 +94,11 @@
 #
 #	29-NOV-2026	CLD	V.01-04ECO08: -DT2R_TESTS=OFF in the native and the cross builds - the CTest tests are
 #				run by ci.yml only, the target compilers need not build them.
+#
+#	29-DEC-2026	CLD	V.01-06: the packages carry the MQTT channel (-DT2R_MQTT=ON): libmosquitto-dev (multiarch
+#				for the cross builds; mips: libmosquitto from its sources into /opt/cross), the binary must need
+#				libmosquitto, the .deb/.rpm must depend on it; EPEL on Rocky 9 for the rpm test; the OpenWrt
+#				test installs libmosquitto-nossl from the feeds first.
 #--
 
 name: release
@@ -115,6 +120,8 @@ env:
   STARLET_REPO: "https://gitlab.com/SysMan-One/utility_routines.git"
   YALIBCFG_REPO: "https://github.com/SysMan-One/yaLIBCFG.git"
   YALIBCFG_TAG: "X.01-04"
+  MOSQUITTO_REPO: "https://github.com/eclipse-mosquitto/mosquitto.git"   # mips: its client library from the sources
+  MOSQUITTO_TAG: "v2.0.20"
 
 jobs:
   deb:
@@ -131,7 +138,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends build-essential cmake \
-            dpkg-dev file git ca-certificates rpm lintian
+            dpkg-dev file git ca-certificates rpm lintian libmosquitto-dev
 
       - uses: actions/checkout@v5
         with:
@@ -156,9 +163,14 @@ jobs:
 
       - name: Build the gateway and the package
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON -DT2R_TESTS=OFF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON -DT2R_TESTS=OFF \
+            -DT2R_MQTT=ON
           cmake --build build -j "$(nproc)"
+          readelf -d build/mbusgw-t2r | grep -q 'libmosquitto' || { echo 'No MQTT channel'; exit 1; }
           cd build && cpack -G DEB && cpack -G RPM
+          dpkg-deb -f ./*.deb Depends | tee /dev/stderr | grep -q 'libmosquitto1'
+          rpm -qp --requires ./*.rpm | tee /dev/stderr | grep -q 'libmosquitto.so.1'
+
 
       - name: Check the packages
         run: |
@@ -171,7 +183,8 @@ jobs:
           case "$rpm" in *.${{ matrix.rpm }}.rpm) ;; *) echo "Wrong architecture: $rpm"; exit 1;; esac
           rpm -qpi "$rpm"
           rpm -qp --scripts "$rpm"
-          rpm -qp --requires "$rpm"
+          rpm -qp --requires "$rpm" | tee /dev/stderr | grep -q 'libmosquitto.so.1'
+          dpkg-deb -f "$deb" Depends | tee /dev/stderr | grep -q 'libmosquitto1'
           rpm -qp --qf '[%{FILENAMES} %{FILEFLAGS:fflags}\n]' "$rpm" | tee rpm.files
           grep -q 'modbus-t2r_settings.conf cn$' rpm.files      # %config(noreplace)
           grep -q 'modbus-t2r.conf cn$' rpm.files
@@ -300,6 +313,7 @@ jobs:
 
       - name: Install, upgrade-in-place, keep the configuration and start the gateway
         run: |
+          case "${{ matrix.distro }}" in rockylinux*) dnf install --assumeyes epel-release ;; esac   # libmosquitto: EPEL
           dnf install --assumeyes ./*.rpm
           test -f /usr/lib/systemd/system/mbusgw-t2r.service
           test -f /etc/mbusgw-t2r/modbus-t2r_settings.conf
@@ -341,7 +355,7 @@ jobs:
           pkgs="build-essential cmake dpkg-dev file git ca-certificates crossbuild-essential-$ARCH qemu-user rpm cpio"
           if [ "${{ matrix.libc }}" = apt ]; then
             dpkg --add-architecture "$ARCH"
-            pkgs="$pkgs libc6:$ARCH"
+            pkgs="$pkgs libc6:$ARCH libmosquitto-dev:$ARCH"
           fi
           apt-get update
           apt-get install --yes --no-install-recommends $pkgs
@@ -371,13 +385,27 @@ jobs:
           cmake --build /tmp/yalibcfg/build -j "$(nproc)"
           cmake --install /tmp/yalibcfg/build
 
+      #	Debian 12 has no libmosquitto:mips either: its client library (no broker, no TLS) is built as StarLet is
+      - name: Build and install libmosquitto (mips)
+        if: matrix.libc == 'none'
+        run: |
+          git clone --depth 1 --branch "$MOSQUITTO_TAG" "$MOSQUITTO_REPO" /tmp/mosquitto
+          git -C /tmp/mosquitto log -1 --format='mosquitto: %H %cd'
+          cmake -S /tmp/mosquitto -B /tmp/mosquitto/build -DCMAKE_BUILD_TYPE=Release \
+            -DWITH_TLS=OFF -DWITH_TLS_PSK=OFF -DWITH_CJSON=OFF -DWITH_BROKER=OFF -DWITH_APPS=OFF -DWITH_CLIENTS=OFF \
+            -DWITH_PLUGINS=OFF -DDOCUMENTATION=OFF -DWITH_LIB_CPP=OFF -DWITH_SRV=OFF -DWITH_STATIC_LIBRARIES=OFF \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
+            -DCMAKE_INSTALL_PREFIX=/opt/cross
+          cmake --build /tmp/mosquitto/build -j "$(nproc)"
+          cmake --install /tmp/mosquitto/build
+
       - name: Build the gateway and the package
         run: |
           shlibdeps=ON; test "${{ matrix.libc }}" = apt || shlibdeps=OFF          # no libc6:mips for dpkg-shlibdeps
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DT2R_SYSTEMD_UNIT=ON \
             -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$PROC" -DCMAKE_C_COMPILER="$TRIPLET-gcc" \
             -DCMAKE_PREFIX_PATH=/opt/cross -DT2R_DEB_ARCH="$ARCH" -DT2R_DEB_SHLIBDEPS="$shlibdeps" \
-            -DT2R_RPM_ARCH=${{ matrix.rpm }} -DT2R_TESTS=OFF
+            -DT2R_RPM_ARCH=${{ matrix.rpm }} -DT2R_TESTS=OFF -DT2R_MQTT=ON -DCMAKE_LIBRARY_PATH="/usr/lib/$TRIPLET;/opt/cross/lib"
           grep -q '^HAVE_TIOCRS485:INTERNAL=1' build/CMakeCache.txt || { echo 'No RS-485 (TIOCSRS485)'; exit 1; }
           cmake --build build -j "$(nproc)"
           cd build && cpack -G DEB && cpack -G RPM
@@ -403,11 +431,12 @@ jobs:
           chmod +x deb.bin
           file rpm.bin | grep -q 'not stripped'
           file deb.bin | grep -q ', stripped'
-          deb_out=$(${{ matrix.qemu }} -L ${{ matrix.sysroot }} deb.bin 2>&1 || true)
+          deb_out=$(${{ matrix.qemu }} -L ${{ matrix.sysroot }} -E LD_LIBRARY_PATH=/opt/cross/lib deb.bin 2>&1 || true)
           echo "$deb_out" | grep -q 'REVISNF'
           file build/mbusgw-t2r
           readelf -d build/mbusgw-t2r | grep NEEDED
-          out=$(${{ matrix.qemu }} -L ${{ matrix.sysroot }} build/mbusgw-t2r 2>&1 || true)
+          readelf -d build/mbusgw-t2r | grep -q 'libmosquitto' || { echo 'No MQTT channel'; exit 1; }
+          out=$(${{ matrix.qemu }} -L ${{ matrix.sysroot }} -E LD_LIBRARY_PATH=/opt/cross/lib build/mbusgw-t2r 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q 'REVISNF'
 
@@ -504,10 +533,12 @@ jobs:
           cat > pkg/test.sh <<'EOF'
           set -ex
           mkdir -p /var/lock /var/run
-          if ls /pkg/*.ipk > /dev/null 2>&1; then           # No feed update: no dependencies
+          if ls /pkg/*.ipk > /dev/null 2>&1; then           # libmosquitto (the MQTT channel) from the feeds
+            opkg update && opkg install libmosquitto-nossl
             opkg install /pkg/*.ipk
             opkg install --force-reinstall /pkg/*.ipk
           else
+            apk update && apk add libmosquitto-nossl
             apk add --allow-untrusted /pkg/*.apk
           fi
           test -x /usr/sbin/mbusgw-t2r
