@@ -363,6 +363,8 @@
 **				level of the settings file, T2R$K_WORKERS_MIN..MAX, default T2R$K_WORKERS_DEF) -> <g_workers>.
 **				The MQTT channel: the <mqtt> group (s_cfg_mqtt[], s_settings_process_mqtt()) -> <g_mqtt>;
 **				t2r$mqtt_start()/t2r$mqtt_stop() next to the control channel.
+**	30-DEC-2026	CLD	V.01-06 (cont.) - macOS hosts (T2R-HOST): the SEND BREAK condition on CLOCK_MONOTONIC, the path of
+**				the running program for RESTART GATEWAY (no /proc/self/exe).
 **--
 */
 
@@ -1320,7 +1322,6 @@ int	l_speed, l_databits, l_stopbits, l_rc;
 unsigned l_sts, l_csts;
 char	l_parity = 0, l_chars[64], l_why[160];
 T2R$_SERIAL	*l_serial;
-pthread_condattr_t l_cattr;
 
 	cfg$lookup(a_root, "serials", &l_list);
 
@@ -1412,15 +1413,8 @@ pthread_condattr_t l_cattr;
 			return	$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_mutex_init(brklock)", l_rc, errno);
 
 		/* SEND BREAK waits on it by CLOCK_MONOTONIC: a step of the wall clock does not cut or stretch the wait */
-		if ( (l_rc = pthread_condattr_init(&l_cattr)) )
-			return	$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_condattr_init()", l_rc, l_rc);
-
-		if ( (l_rc = pthread_condattr_setclock(&l_cattr, CLOCK_MONOTONIC))
-			|| (l_rc = pthread_cond_init(&l_serial->brkcond, &l_cattr)) )
-			return	pthread_condattr_destroy(&l_cattr),
-				$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_cond_init(brkcond)", l_rc, l_rc);
-
-		pthread_condattr_destroy(&l_cattr);
+		if ( (l_rc = t2r$cond_init_mono(&l_serial->brkcond)) )			/* T2R-HOST: macOS has no setclock */
+			return	$PUTMSG_FAO(T2R$__DEVSYSERR, &l_serial->devname, "pthread_cond_init(brkcond)", l_rc, l_rc);
 
 		$PUTMSG_FAO(T2R$__DEVADDED, i, &l_serial->devname, l_serial->baud, l_serial->databits, 1, &l_parity,
 			l_serial->stopbits, &s_flow_tbl[l_serial->flow].kwd, l_serial->anstmo_msec, l_serial->inter_pdu_usec);
@@ -1900,9 +1894,9 @@ int	l_rc, l_maxfd;
 	t2r$net_stop_listeners ();
 
 	if ( !s_argv )
-		return	$PUTMSG_FAO(T2R$__EXECERR, "/proc/self/exe", -1, ENOMEM);
+		return	$PUTMSG_FAO(T2R$__EXECERR, t2r$self_exe(), -1, ENOMEM);
 
-	$PUTMSG_FAO(T2R$__RESTARTING, "/proc/self/exe", t2r$net_sess_count());
+	$PUTMSG_FAO(T2R$__RESTARTING, t2r$self_exe(), t2r$net_sess_count());
 
 	if ( 0 >= (l_maxfd = (int) sysconf(_SC_OPEN_MAX)) || (l_maxfd > 65536) )
 		l_maxfd = 65536;
@@ -1910,12 +1904,12 @@ int	l_rc, l_maxfd;
 	for (int fd = STDERR_FILENO + 1; fd < l_maxfd; fd++)
 		close(fd);
 
-	l_rc = execv("/proc/self/exe", s_argv);
+	l_rc = execv(t2r$self_exe(), s_argv);
 
 	if ( $ASCLEN(&g_logfspec) )						/* The log file has been closed above */
 		__util$deflog($ASCPTR(&g_logfspec), NULL);
 
-	return	$PUTMSG_FAO(T2R$__EXECERR, "/proc/self/exe", l_rc, errno);
+	return	$PUTMSG_FAO(T2R$__EXECERR, t2r$self_exe(), l_rc, errno);
 }
 
 
@@ -1948,6 +1942,7 @@ int l_rc = 0;
 
 	g_start_time = time(NULL);
 	s_save_argv(argc, argv);
+	t2r$self_exe();								/* T2R-HOST, macOS: the path found now, before a chdir() */
 
 	__util$inimsg(&__t2r_msgs_desc__);
 

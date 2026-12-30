@@ -64,6 +64,8 @@
 #	02-DEC-2026	CLD	V.01-04ECO13: devopen - an absent / unusable serial port at the start (the finding D8 of the review).
 #	03-DEC-2026	RRL	V.01-04ECO14: devopen/reacces - a device back without the access rights (TheWorks 49-62); the header of
 #				flow: a bad value is a warning and the default is taken since V.01-04, not refused (TheWorks 49-73).
+#	30-DEC-2026	CLD	V.01-06: macOS - adu/noread without /proc (no threads, no CPU time), flow/XON/XOFF without RAWSTALL
+#				(a stopped tty takes the write), devopen/busy skipped (a pty there keeps no TIOCEXCL).
 #
 import argparse, os, pty, random, select, socket, struct, subprocess, sys, tempfile, termios, threading, time, tty
 
@@ -560,7 +562,10 @@ def t_flow():
                     if select.select([line.m], [], [], 0.2)[0]:
                         got += os.read(line.m, 256)
                 c.close()
-                io = b'probe' in got and stall
+                # macOS: a tty stopped by an XOFF takes these 5 octets into its queue (Linux: EAGAIN, the data waits
+                # in the session) - no RAWSTALL there; the next session's TCOOFF/TCOON lets them (the gone client's
+                # octets, Linux drops them) and the probe out. The stall path itself is not reached on macOS here.
+                io = b'probe' in got and (stall or sys.platform == 'darwin')
             if mode == 'MODBUS':
                 c = Client(a.port)
                 ok, pdu = c.read(0)
@@ -831,13 +836,18 @@ def t_adu():
                 except BlockingIOError:
                     time.sleep(0.05)
         stalled = n == sl.answered
-        th = gw_threads(gw.p.pid)
+        proc = os.path.isdir(f'/proc/{gw.p.pid}/task')		# The threads' states and the CPU time: Linux's /proc only
+        th = gw_threads(gw.p.pid) if proc else [None] * 3		# not counted without /proc
         bad = gw.count('BADPROTO') + gw.count('NETPOLLEV') + gw.count('PDUSHORT')	# Not ended by itself (our close() later is a reset)
-        in_send = [t for t in th if 'sk_stream_wait_memory' in t[1] or t[2] == sendto]
-        c0 = gw_cpu(gw.p.pid); time.sleep(3); dc = gw_cpu(gw.p.pid) - c0
+        in_send = [t for t in th if t and ('sk_stream_wait_memory' in t[1] or t[2] == sendto)]
+        if proc:
+            c0 = gw_cpu(gw.p.pid); time.sleep(3); dc = gw_cpu(gw.p.pid) - c0
+        else:
+            dc = 0.0
         other = ask(bytes([1, 3]) + struct.pack('>HH', 0, 1))
         sk.close()
         res &= report('adu/noread', stalled and len(th) >= 3 and not bad and not in_send and dc < 0.5 and other is not None and other[:5] == bytes([1, 3, 2, 0x12, 0x34]),
+                      f'{"" if proc else "(no /proc: threads and CPU not checked) "}'
                       f'stalled {stalled}, {len(th)} threads seen (3+ expected: /proc readable), BADPROTO/NETPOLLEV/PDUSHORT {bad}, '
                       f'{sent} octets of requests taken, {sl.answered} served, threads in send(): {len(in_send)} (0 expected), CPU {dc:.2f} s in 3 s, '
                       f'another client {other.hex() if other else other}')
@@ -989,7 +999,9 @@ def t_devopen():
                       f'running {p.poll() is None}, port connects {ok0}, DEVABSENT {"DEVABSENT" in t}, TGTOPNERR {"TGTOPNERR" in t} (no)')
         finish(p)
 
-        if os.geteuid():						# Busy (another holder's TIOCEXCL, EBUSY): retried, taken once free
+        if sys.platform == 'darwin':				# A pty of macOS opens in spite of TIOCEXCL: nothing to test
+            print('SKIP  devopen/busy: a macOS pty does not keep TIOCEXCL')
+        elif os.geteuid():						# Busy (another holder's TIOCEXCL, EBUSY): retried, taken once free
             import fcntl
             fcntl.ioctl(busy.s, termios.TIOCEXCL)
             p, log = start('busy', [busy.name])

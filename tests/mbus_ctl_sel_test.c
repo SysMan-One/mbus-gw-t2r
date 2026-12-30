@@ -21,6 +21,7 @@
 **  MODIFICATION HISTORY:
 **
 **	29-NOV-2026	CLD	Initial revision.
+**	30-DEC-2026	CLD	macOS: the old code's inet_pton() is glibc's (an octet with a leading zero refused).
 **--
 */
 
@@ -29,6 +30,20 @@
 #undef	main
 
 #include	<fcntl.h>
+
+/*
+ * The reference of the old code is glibc's inet_pton(): it refuses an octet with a leading zero (01.2.3.4), macOS's
+ * takes it as decimal - there the octet is refused here first, as glibc does.
+ */
+static int	s_pton4 (const char *a_src, void *a_dst)
+{
+#ifdef	__APPLE__
+	for ( const char *l_p = a_src; *l_p; l_p++ )
+		if ( (*l_p == '0') && ((l_p == a_src) || (l_p[-1] == '.')) && (l_p[1] >= '0') && (l_p[1] <= '9') )
+			return	0;
+#endif
+	return	inet_pton(AF_INET, a_src, a_dst);
+}
 
 /* ---------------------------------------- The old code, verbatim ---------------------------------------- */
 
@@ -73,7 +88,7 @@ struct in_addr	l_addr;
 	memcpy(l_ip, a_sel, l_len);
 	l_ip[l_len] = '\0';
 
-	if ( 1 != inet_pton(AF_INET, l_ip, &l_addr) )
+	if ( 1 != s_pton4(l_ip, &l_addr) )
 		return	$PUTMSG_FAO(T2R$__CTLBADSEL, a_sel);
 
 	l_l = ntohl(l_addr.s_addr);

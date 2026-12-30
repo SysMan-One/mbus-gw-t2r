@@ -144,6 +144,8 @@
 **				lock (V.01-01ECO01): an RST or a hangup always, a FIN after T2R$K_LOCK_SLICE_MSEC of the wait - at
 **				its turn, and by the dispatcher every T2R$K_LOCK_SLICE_MSEC (s_net_line_sweep()): the <connlm> slot
 **				of a client which has gone is free at once, as with the line lock wait of V.01-05.
+**	30-DEC-2026	CLD	V.01-06 (cont.) - macOS hosts (T2R-HOST): the dispatcher's wake-up (eventfd, a pipe there), a client's
+**				socket O_NONBLOCK (MSG_DONTWAIT alone may wait there), a client's FIN as POLLHUP ($T2R_SOCK_DEAD).
 **--
 */
 
@@ -155,7 +157,6 @@
 #include	<poll.h>
 #include	<netinet/tcp.h>
 #include	<stdint.h>
-#include	<sys/eventfd.h>
 
 
 #define		__FAC__	"T2R"
@@ -582,7 +583,7 @@ static pthread_mutex_t	s_pool_lock = PTHREAD_MUTEX_INITIALIZER;		/* The work, li
 static pthread_cond_t	s_pool_cond = PTHREAD_COND_INITIALIZER;			/* A job is in the work queue		*/
 static T2R$_SESSION	*s_jobq_head, *s_jobq_tail;				/* Dispatcher -> workers, FIFO		*/
 static T2R$_SESSION	*s_retq_head;						/* Workers -> dispatcher		*/
-static int		s_evfd = -1;						/* The dispatcher's wake-up: a session is back	*/
+static int		s_evfd = -1, s_evwr = -1;				/* The dispatcher's wake-up: a session is back (T2R-HOST: an eventfd, macOS a pipe) */
 static int		s_pool_closed;						/* The dispatcher has gone: a session is ended,	*/
 										/* not given back (under s_pool_lock)	*/
 
@@ -659,7 +660,6 @@ static void	s_net_give_back (
 		T2R$_SESSION	*a_session
 		)
 {
-const uint64_t	l_one = 1;
 int	l_rc;
 
 	pthread_mutex_lock(&s_pool_lock);
@@ -677,7 +677,7 @@ int	l_rc;
 
 	pthread_mutex_unlock(&s_pool_lock);
 
-	if ( 0 > (l_rc = write(s_evfd, &l_one, sizeof(l_one))) && (errno != EAGAIN) )	/* EAGAIN: the counter is full, */
+	if ( 0 > (l_rc = t2r$wake_post(s_evwr)) && (errno != EAGAIN) )		/* EAGAIN: the counter is full, */
 		$PUTMSG_FAO(T2R$__SYSERR, "write(eventfd)", l_rc, errno);	/* it is readable anyway		*/
 }
 
@@ -802,7 +802,7 @@ uint8_t	l_octet;
 	if ( 0 >= poll(&l_pfd, 1, 0) )
 		return	0;							/* Nothing has come (an error of poll() - not a verdict) */
 
-	if ( l_pfd.revents & (POLLERR | POLLHUP | POLLNVAL) )
+	if ( $T2R_SOCK_DEAD(l_pfd.revents) )
 		return	1;
 
 	if ( !(l_rc = (int) recv(a_session->sd, &l_octet, sizeof(l_octet), MSG_PEEK | MSG_DONTWAIT)) )
@@ -1157,7 +1157,7 @@ static int	s_net_check (
 	const	struct timespec		*a_now
 		)
 {
-	if ( a_revents & (POLLERR | POLLHUP | POLLNVAL) )
+	if ( $T2R_SOCK_DEAD(a_revents) )					/* T2R-HOST: macOS's FIN is a POLLHUP too */
 		{
 		if ( !a_session->reset )						/* T2R-CTL has told CTLRESET already */
 			$PUTMSG_FAO(T2R$__NETPOLLEV, a_session->sd, 1, a_revents, 0);
@@ -1280,7 +1280,6 @@ static const int	l_kaidle = T2R$K_RAW_KAIDLE, l_kaintvl = T2R$K_RAW_KAINTVL, l_k
 static void *	s_net_listener( void *a_arg)
 {
 int	l_rc, l_sd, l_nfds, l_keep;
-uint64_t l_evcnt;
 struct sockaddr_in	l_sk = {0};
 socklen_t l_slen;
 T2R$_SESSION	*l_session, *l_back;
@@ -1340,7 +1339,7 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 			break;								/* A persistent error would give a busy loop */
 			}
 
-		if ( l_rc && (s_pfd_all[0].revents & POLLIN) && (0 > read(s_evfd, &l_evcnt, sizeof(l_evcnt))) && (errno != EAGAIN) )
+		if ( l_rc && (s_pfd_all[0].revents & POLLIN) && (0 > t2r$wake_drain(s_evfd)) && (errno != EAGAIN) )
 			$PUTMSG_FAO(T2R$__SYSERR, "read(eventfd)", -1, errno);
 
 		clock_gettime(CLOCK_MONOTONIC, &l_now_ts);
@@ -1400,6 +1399,9 @@ const struct timespec l_period_ts = {.tv_sec = T2R$K_CHECK_MSEC / 1000, .tv_nsec
 				}
 
 			$PUTMSG_FAO(T2R$__NETCONN, l_sd, &l_sk.sin_addr, ntohs(l_sk.sin_port), s_pfd_lsnr[i].fd);
+
+			if ( 0 > t2r$sock_nbio(l_sd) )					/* T2R-HOST, macOS: MSG_DONTWAIT alone may wait */
+				$PUTMSG_FAO(T2R$__NETSYSWRN, l_sd, "fcntl(O_NONBLOCK)", -1, errno);
 
 			/*
 			 * <connlm> - a limit of the simultaneous sessions of the listener. Only this thread does
@@ -1669,8 +1671,8 @@ pthread_t	l_tid;
 		|| !(s_pfd_all = calloc(1 + g_listeners_nr + s_polled_max, sizeof(struct pollfd))) )
 		return	$PUTMSG_FAO(T2R$__SYSERR, "calloc(dispatcher)", 0, errno);
 
-	if ( 0 > (s_evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) )
-		return	$PUTMSG_FAO(T2R$__SYSERR, "eventfd()", s_evfd, errno);
+	if ( 0 > (l_rc = t2r$wake_open(&s_evfd, &s_evwr)) )
+		return	$PUTMSG_FAO(T2R$__SYSERR, "eventfd()", l_rc, errno);
 
 	for (int i = l_count = 0; i < g_workers; i++)
 		{

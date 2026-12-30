@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-TTY"
-#define	__IDENT__	"V.01-05"
-#define	__REV__		"01.05.00"
+#define	__IDENT__	"V.01-06"
+#define	__REV__		"01.06.00"
 
 /*
 **++
@@ -221,6 +221,10 @@
 **				output must leave the line in T2R$K_BRK_DRAIN_MSEC (BRKNODRAIN), then TCSBRKP. t2r$tty_send_break()
 **				(SEND BREAK of the control channel) hands the request to a running RAW/TELNET session of the line
 **				(.brk_msec, s_tty_relay_brk(), s_tty_relay_mark()) or takes the line itself.
+**	30-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - macOS hosts (T2R-HOST): the timed lock of a line, the sleep to the end of
+**				the air time, the condition of SEND BREAK on CLOCK_MONOTONIC, the BREAK (TCSBRKP: TIOCSBRK/TIOCCBRK, no drain
+**				of an adapter's FIFO first); no sysfs - no usb-serial purge by a reopen there; a client's FIN as
+**				POLLHUP ($T2R_SOCK_DEAD); the relay asks for POLLHUP while its input waits (T2R$M_POLL_INPEND).
 **--
 */
 #ifndef	_GNU_SOURCE								/* POLLRDHUP; the musl build gives -D_GNU_SOURCE */
@@ -238,8 +242,10 @@
 #include	<termios.h>
 #include	<sys/uio.h>
 #include	<sys/stat.h>
+#ifndef	__APPLE__
 #include	<sys/sysmacros.h>
 #include	<linux/serial.h>
+#endif
 #include	<sys/ioctl.h>
 #include	<sys/socket.h>
 
@@ -297,7 +303,7 @@ struct pollfd	l_pfd = {.fd = a_sd, .events = POLLIN};
 	if ( 0 >= poll(&l_pfd, 1, 0) )
 		return	0;							/* Nothing has come (an error of poll() - not a verdict) */
 
-	if ( l_pfd.revents & (POLLERR | POLLHUP | POLLNVAL) )
+	if ( $T2R_SOCK_DEAD(l_pfd.revents) )					/* T2R-HOST: macOS's FIN is a POLLHUP too */
 		return	1;
 
 	if ( !(l_rc = recv(a_sd, &l_octet, sizeof(l_octet), MSG_PEEK | MSG_DONTWAIT)) )
@@ -363,7 +369,7 @@ int	l_rc, l_last;
 
 			l_last = (l_send.tv_sec == l_etime.tv_sec) && (l_send.tv_nsec == l_etime.tv_nsec);
 
-			if ( !(l_rc = pthread_mutex_timedlock(&a_serial->lock, &l_send)) )
+			if ( !(l_rc = t2r$mutex_timedlock(&a_serial->lock, &l_send)) )
 				{
 				//$IFTRACE(g_trace, "Got exclusive access to <%.*s> ...", $ASC(&a_serial->devname));
 				return	STS$K_SUCCESS;
@@ -580,7 +586,7 @@ struct timespec	l_now_ts, l_end_ts, l_deadline_ts, l_tmo_ts, l_step_ts = {.tv_ns
 		}
 
 	/* The kernel queue is empty: wait out the rest of the air time */
-	while ( EINTR == clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &l_end_ts, NULL) );
+	while ( EINTR == t2r$sleep_until(&l_end_ts) );
 
 	return	STS$K_SUCCESS;
 }
@@ -606,6 +612,11 @@ ssize_t	l_len;
 struct stat l_st;
 char	l_path[64], l_link[256], *l_name;
 
+#ifdef	__APPLE__
+	(void) l_len, (void) l_st, (void) l_path, (void) l_link, (void) l_name;
+
+	return	0;							/* No sysfs: no purge by a reopen on macOS */
+#else
 	if ( fstat(a_fd, &l_st) )
 		return	0;
 
@@ -617,6 +628,7 @@ char	l_path[64], l_link[256], *l_name;
 	l_link[l_len] = '\0';
 
 	return	(l_name = strrchr(l_link, '/')) && !strcmp(l_name + 1, "usb-serial");
+#endif
 }
 
 
@@ -1636,10 +1648,13 @@ static int	s_tty_tx_purge (
 		T2R$_SERIAL	*a_serial
 		)
 {
-int	l_rc, l_fd, l_excl = 0;
+int	l_rc;
+#ifndef	__APPLE__
+int	l_fd, l_excl = 0;
 unsigned short l_closing_wait;
 struct serial_struct l_ser = {0};
 struct termios	l_saved = a_serial->savedtios, l_tios = a_serial->tios;
+#endif
 
 	if ( 0 > (l_rc = tcflush(a_serial->fd, TCOFLUSH)) )
 		return	s_tty_gone_errno (l_rc = errno) ? s_tty_lost (a_serial, "tcflush()", l_rc)
@@ -1647,6 +1662,10 @@ struct termios	l_saved = a_serial->savedtios, l_tios = a_serial->tios;
 
 	if ( !a_serial->usbser )
 		return	STS$K_SUCCESS;
+
+#ifdef	__APPLE__
+	return	STS$K_SUCCESS;							/* .usbser is never set on macOS (no sysfs) */
+#else
 
 	/* No flow control: nothing but a hung adapter holds the output, and reopening a hung one takes long */
 	if ( !(a_serial->tios.c_cflag & CRTSCTS) && !(a_serial->tios.c_iflag & IXON) )
@@ -1731,6 +1750,7 @@ struct termios	l_saved = a_serial->savedtios, l_tios = a_serial->tios;
 		}
 
 	return	STS$K_SUCCESS;
+#endif
 }
 
 
@@ -2710,7 +2730,7 @@ struct timespec	l_now_ts, l_end_ts, l_tmo_ts = {.tv_sec = T2R$K_BRK_DRAIN_MSEC /
 			return	$PUTMSG_FAO(T2R$__BRKNODRAIN, a_sd, &a_serial->devname, l_outq, T2R$K_BRK_DRAIN_MSEC);
 		}
 
-	if ( 0 > (l_rc = ioctl(a_serial->fd, TCSBRKP, l_deci)) )
+	if ( 0 > (l_rc = t2r$tty_break(a_serial->fd, l_deci)) )		/* TCSBRKP (macOS: TIOCSBRK, TIOCCBRK) */
 		{
 		l_errno = errno;
 
@@ -3056,10 +3076,12 @@ T2R$_TELNET	l_tn;
 		 * After a hangup of the client (a close, a shutdown() by a takeover) the socket is left out
 		 * while the last portion still goes to the line: POLLHUP is reported whatever .events are and
 		 * POLLRDHUP is asked for always, a polled socket would spin the loop until a slow line has
-		 * swallowed the data.
+		 * swallowed the data. macOS (T2R-HOST): no POLLRDHUP, and a socket polled with .events 0 reports
+		 * nothing at all - POLLHUP is asked for while the input waits: a close, a takeover's or a reset's
+		 * shutdown() are seen then; a FIN behind data not read yet is not (till the line takes the data).
 		 */
 		l_pfd[FD$K_NET].fd = (l_hup && l_inpend) ? -1 : a_sd;
-		l_pfd[FD$K_NET].events = (l_inpend ? 0 : POLLIN) | (l_t2n_len ? POLLOUT : 0) | POLLRDHUP;
+		l_pfd[FD$K_NET].events = (l_inpend ? T2R$M_POLL_INPEND : POLLIN) | (l_t2n_len ? POLLOUT : 0) | POLLRDHUP;
 		l_pfd[FD$K_TTY].events = ((l_t2n_len || l_hup) ? 0 : POLLIN) | (l_n2t_len ? POLLOUT : 0);
 		l_pfd[FD$K_NET].revents = l_pfd[FD$K_TTY].revents = 0;
 
@@ -3326,7 +3348,7 @@ struct timespec	l_now_ts, l_end_ts, l_tmo_ts = {.tv_sec = T2R$K_BRK_WAIT_MSEC / 
 			if ( !a_serial->brk_msec && !a_serial->brk_busy )
 				__atomic_store_n(&a_serial->brk_msec, a_msec, __ATOMIC_RELAXED);
 
-			if ( ETIMEDOUT != (l_rc = pthread_cond_timedwait(&a_serial->brkcond, &a_serial->brklock, &l_end_ts)) )
+			if ( ETIMEDOUT != (l_rc = t2r$cond_waitmono(&a_serial->brkcond, &a_serial->brklock, &l_end_ts)) )
 				continue;
 
 			if ( !a_serial->brk_busy )					/* Not taken: cancel it */
@@ -3379,7 +3401,7 @@ struct timespec	l_now_ts, l_end_ts, l_tmo_ts = {.tv_sec = T2R$K_BRK_WAIT_MSEC / 
 	l_tmo_ts.tv_nsec = (T2R$K_BRK_LOCK_MSEC % 1000) * 1000000L;
 	__util$add_time (&l_now_ts, &l_tmo_ts, &l_end_ts);
 
-	if ( (l_rc = pthread_mutex_timedlock(&a_serial->lock, &l_end_ts)) )
+	if ( (l_rc = t2r$mutex_timedlock(&a_serial->lock, &l_end_ts)) )
 		return	$PUTMSG_FAO(T2R$__DEVBUSY, a_serial->fd, &a_serial->devname);
 
 	if ( 1 & (l_sts = s_tty_reopen (a_serial)) )

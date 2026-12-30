@@ -1,6 +1,6 @@
 #define	__MODULE__	"T2R-MODBUS"
-#define	__IDENT__	"V.01-05"
-#define	__REV__		"01.05.00"
+#define	__IDENT__	"V.01-06"
+#define	__REV__		"01.06.00"
 
 /*
 **++
@@ -50,13 +50,13 @@
 **
 **	04-DEC-2026	CLD	V.01-05 / REV: 01.05.00 - RRL: the product version V.01-05 (package 1.5.0), no code
 **				change in this module.
+**	30-DEC-2026	CLD	V.01-06 / REV: 01.06.00 - <endian.h> through T2R_MODBUS.H (T2R-HOST: the same names on macOS).
 **--
 */
 
 
 #include	<errno.h>
 #include	<stdint.h>
-#include	<endian.h>
 
 
 #define		__FAC__	"T2R"

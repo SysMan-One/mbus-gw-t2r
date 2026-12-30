@@ -91,6 +91,7 @@
 **	29-DEC-2026	CLD	V.01-06 (cont.) - JSON: the fields of a command which answers without a record (SEND BREAK)
 **				go into a record "result" (they were dropped: "records" was empty). A number of a JSON request out of the range of
 **				its tag (WORD 0..65535, LONGWORD 0..4294967295, no negative) is refused - it was cut to the field.
+**	30-DEC-2026	CLD	V.01-06 (cont.) - The settings check of RESTART runs the program by t2r$self_exe() (macOS: no /proc).
 **--
 */
 
@@ -1058,7 +1059,7 @@ struct pollfd	l_pfd;
 	posix_spawn_file_actions_adddup2(&l_fa, l_pipe[1], STDOUT_FILENO);
 	posix_spawn_file_actions_adddup2(&l_fa, l_pipe[1], STDERR_FILENO);
 
-	l_rc = posix_spawn(&l_pid, "/proc/self/exe", &l_fa, NULL, l_argv, environ);
+	l_rc = posix_spawn(&l_pid, t2r$self_exe(), &l_fa, NULL, l_argv, environ);
 
 	posix_spawn_file_actions_destroy(&l_fa);
 	close(l_pipe[1]);

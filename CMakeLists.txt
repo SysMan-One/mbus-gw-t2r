@@ -165,6 +165,7 @@
 #	29-DEC-2026	CLD	V.01-06 (cont.): the packages with the MQTT channel depend on libmosquitto: the .deb by
 #				dpkg-shlibdeps, or "libmosquitto1 (>= 2.0)" with T2R_DEB_SHLIBDEPS=OFF; the .rpm requires
 #				libmosquitto.so.1 (its soname, the dependency scan is off).
+#	30-DEC-2026	CLD	V.01-06 (cont.): macOS hosts - src/t2r_host.c (T2R-HOST), no librt there.
 #--
 
 cmake_minimum_required (VERSION 3.10)
@@ -275,12 +276,19 @@ set ( T2R_SOURCES                                               # TOOTOO Router
 	src/t2r_modbus.c
 	src/t2r_ctl.c
 	src/t2r_mqtt.c
+	src/t2r_host.h
+	src/t2r_host.c
 	src/t2r_ctlproto.h
 )
 
 
+if ( APPLE )								# librt: in libSystem on macOS
+	set (T2R_LIBRT "")
+else ()
+	set (T2R_LIBRT rt)
+endif ()
 add_executable ( ${T2R_TARGET} ${T2R_SOURCES})
-target_link_libraries( ${T2R_TARGET} yaLIBCFG::yalibcfg StarLet::starlet pthread rt)
+target_link_libraries( ${T2R_TARGET} yaLIBCFG::yalibcfg StarLet::starlet pthread ${T2R_LIBRT})
 
 #   V.01-06: the MQTT channel (src/t2r_mqtt.c) by libmosquitto - AUTO: when it is found (mosquitto.h + libmosquitto),
 #   ON: required, OFF: not built in (an <mqtt> group of the settings is then ignored with MQTTOFF)
@@ -325,8 +333,8 @@ option (T2R_TESTS "Build the CTest tests of the parse routines and of s_str()" O
 if (T2R_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/t2r_parse_test.c")
 	enable_testing ()
 
-	add_executable (t2r_parse_test tests/t2r_parse_test.c src/t2r_net.c src/t2r_tty.c src/t2r_modbus.c src/t2r_ctl.c src/t2r_mqtt.c)
-	target_link_libraries (t2r_parse_test yaLIBCFG::yalibcfg StarLet::starlet pthread rt)
+	add_executable (t2r_parse_test tests/t2r_parse_test.c src/t2r_net.c src/t2r_tty.c src/t2r_modbus.c src/t2r_ctl.c src/t2r_mqtt.c src/t2r_host.c)
+	target_link_libraries (t2r_parse_test yaLIBCFG::yalibcfg StarLet::starlet pthread ${T2R_LIBRT})
 	add_test (NAME t2r_parse COMMAND t2r_parse_test)
 
 	add_executable (mbus_ctl_sel_test tests/mbus_ctl_sel_test.c)

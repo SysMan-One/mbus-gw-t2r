@@ -22,6 +22,9 @@
 #       25-NOV-2026     CLD     V.01-04ECO04: one more build - Debian 13 (GCC 14) in a container, as root.
 #       29-NOV-2026     CLD     V.01-04ECO08: ctest - the parse of <chars>, <bind> and the mbus-ctl selector, the old code
 #                               against the $SCAN_FAO one (StarLet 1.9.1, now 1.9.2 or newer; the clone of StarLet is its HEAD).
+#       30-DEC-2026     CLD     V.01-06: macos-x64 - Intel macOS 12 on our own Mac (runner DMN-MacOs), pushes and manual runs
+#                               of SysMan-One/mbus-gw-t2r only: StarLet, yaLIBCFG, the gateway, ctest, the pool, the field
+#                               reports and the control channel (no libmosquitto there: no MQTT).
 #--
 
 name: ci
@@ -139,3 +142,56 @@ jobs:
             /tmp/t2r_issues_*/
             /tmp/t2r_ctl_*/
           if-no-files-found: ignore
+
+  # Intel macOS 12 on our own Mac (runner DMN-MacOs, user ghrunner): pushes and manual runs of this repository only -
+  # the code of a pull request from another fork never runs on it. No libmosquitto there: the MQTT channel is not built.
+  macos-x64:
+    if: github.repository == 'SysMan-One/mbus-gw-t2r' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, macOS, X64, dmn-macos]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4             # Node 20: v5 runs Node 24, which wants macOS 13.5+ (this one is 12)
+
+      - name: Build StarLet and yaLIBCFG
+        run: |
+          cc --version | head -1
+          rm -rf "$RUNNER_TEMP/starlet"* "$RUNNER_TEMP/yalibcfg"*
+          git clone --depth 1 "$STARLET_REPO" "$RUNNER_TEMP/starlet-src"
+          git -C "$RUNNER_TEMP/starlet-src" log -1 --format='StarLet: %H %cd'
+          cmake -S "$RUNNER_TEMP/starlet-src" -B "$RUNNER_TEMP/starlet-build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/starlet"
+          cmake --build "$RUNNER_TEMP/starlet-build" -j "$(sysctl -n hw.ncpu)"
+          cmake --install "$RUNNER_TEMP/starlet-build"
+          git clone --depth 1 --branch "$YALIBCFG_TAG" "$YALIBCFG_REPO" "$RUNNER_TEMP/yalibcfg-src"
+          # yaLIBCFG X.01-04 on macOS: strtod_l()/locale_t need <xlocale.h>
+          cmake -S "$RUNNER_TEMP/yalibcfg-src" -B "$RUNNER_TEMP/yalibcfg-build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-include xlocale.h" \
+            -DYALIBCFG_M_HELPLIB=OFF -DYALIBCFG_M_EXAMPLES=OFF -DYALIBCFG_M_TESTS=OFF \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/yalibcfg"
+          cmake --build "$RUNNER_TEMP/yalibcfg-build" -j "$(sysctl -n hw.ncpu)"
+          cmake --install "$RUNNER_TEMP/yalibcfg-build"
+
+      - name: Build the gateway
+        run: |
+          rm -rf build
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet;$RUNNER_TEMP/yalibcfg" -DT2R_MQTT=OFF
+          cmake --build build -j "$(sysctl -n hw.ncpu)"
+          file build/mbusgw-t2r build/mbus-ctl
+          out=$(build/mbusgw-t2r 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q 'REVISNF'
+
+      - name: Test the parse routines (ctest)
+        run: cd build && ctest --output-on-failure
+
+      - name: Test the request pool (tests/pool_func_test.py - a dead line, abandoned requests)
+        run: |
+          python3 tests/pool_func_test.py build/mbusgw-t2r --workers 2 --clients 8 --requests 20
+          python3 tests/pool_func_test.py build/mbusgw-t2r --workers 2 --clients 8 --requests 20 --dead 6 --max-sec 20
+          python3 tests/pool_func_test.py build/mbusgw-t2r --clients 4 --requests 10 --abandon 8
+
+      - name: Test the field reports (tests/issues_test.py)
+        run: python3 tests/issues_test.py --gw build/mbusgw-t2r all
+
+      - name: Test the control channel (tests/ctl_test.py)
+        run: python3 tests/ctl_test.py --gw build/mbusgw-t2r --ctl build/mbus-ctl

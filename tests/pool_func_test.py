@@ -107,11 +107,12 @@ serials = ( {{ device = "{sname}"; chars = "115200, 8, N, 1"; iotmo = 1000; }},
     log = open(os.path.join(d, 'gw.log'), 'w')
     gw = subprocess.Popen([a.gateway, f'/settings={conf}', '/control=NONE'], stdout=log, stderr=subprocess.STDOUT)
     try:
-        for _ in range(50):
-            try:
-                socket.create_connection(('127.0.0.1', a.port), timeout=1).close(); break
-            except OSError:
-                time.sleep(0.1)
+        for port in (a.port, a.port + 1):				# Both listeners: the second may come up later
+            for _ in range(50):
+                try:
+                    socket.create_connection(('127.0.0.1', port), timeout=1).close(); break
+                except OSError:
+                    time.sleep(0.1)
         # a client which goes away in the middle of a request: the session must end, the pool must live on
         s = socket.create_connection(('127.0.0.1', a.port)); s.sendall(b'\x00\x01\x00\x00\x00'); s.close()
 

@@ -24,6 +24,7 @@
 **
 **	25-AUG-2026	RRL	X.00-04ECO02 / REV: 00.04.02 - Commenting only: the standard header blocks
 **				for s_modbus_crc_calculate() and s_modbus_crc_correct().
+**	30-DEC-2026	CLD	V.01-06 - T2R_HOST.H in place of <endian.h> and <linux/types.h> (the macOS port).
 **
 **--
 */
@@ -31,8 +32,7 @@
 #ifndef __MODBUSoT_H__
 #define __MODBUSoT_H__
 
-#include      <endian.h>
-#include      <linux/types.h>
+#include      "t2r_host.h"				/* <endian.h>, <linux/types.h> - or the same names off Linux */
 
 
 
