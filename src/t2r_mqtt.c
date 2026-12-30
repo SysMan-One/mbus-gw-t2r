@@ -7,7 +7,7 @@
 **
 **  FACILITY: A yet another TCP to RTU gateway for MODBUS
 **
-**  ENVIRONMENT: Linux (libmosquitto), ESP32 (esp-mqtt of ESP-IDF)
+**  ENVIRONMENT: Linux, macOS (libmosquitto), ESP32 (esp-mqtt of ESP-IDF)
 **
 **  DESCRIPTION: The MQTT channel: the commands of the control channel in JSON over a broker, for many gateways at
 **	once (the provisioning of a fleet). The topics, <base> = <prefix>/<id>:
@@ -34,6 +34,8 @@
 **
 **	29-DEC-2026	CLD	V.01-06 (cont.) - The state is not published while the broker is away (s_connected): the
 **				client library queued the QoS 1 publications for the whole outage.
+**	30-DEC-2026	CLD	V.01-06 (cont.) - macOS: CONNECT queued for the loop's thread (libmosquitto 2.0 took the
+**				ENOTCONN of an unfinished connect() for a failure there and never connected).
 **--
 */
 
@@ -414,10 +416,20 @@ int	l_rc;
 	mosquitto_message_callback_set(s_mosq, s_mosq_message);
 
 	/*
-	 * An absent broker is not fatal: the loop of libmosquitto connects when it is there
+	 * An absent broker is not fatal: the loop of libmosquitto connects when it is there.
+	 *
+	 * macOS: unthreaded, connect_async() writes CONNECT at once to the socket whose connect() is still in progress -
+	 * ENOTCONN there (Linux: EAGAIN), which libmosquitto 2.0 takes as a failure (it lets only Windows' WSAENOTCONN
+	 * pass) and the client never connects. "Threaded" for the call, the packet is queued for the loop's thread.
 	 */
+#ifdef	__APPLE__
+	mosquitto_threaded_set(s_mosq, true);
+#endif
 	if ( MOSQ_ERR_SUCCESS != (l_rc = mosquitto_connect_async(s_mosq, s_host, s_port, g_mqtt.keepalive)) )
 		$PUTMSG_FAO(T2R$__MQTTERR, "mosquitto_connect_async", l_rc, mosquitto_strerror(l_rc));
+#ifdef	__APPLE__
+	mosquitto_threaded_set(s_mosq, false);				/* mosquitto_loop_start() wants it so */
+#endif
 
 	if ( MOSQ_ERR_SUCCESS != (l_rc = mosquitto_loop_start(s_mosq)) )
 		return	$PUTMSG_FAO(T2R$__MQTTERR, "mosquitto_loop_start", l_rc, mosquitto_strerror(l_rc));

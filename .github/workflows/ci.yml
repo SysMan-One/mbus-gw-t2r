@@ -24,7 +24,7 @@
 #                               against the $SCAN_FAO one (StarLet 1.9.1, now 1.9.2 or newer; the clone of StarLet is its HEAD).
 #       30-DEC-2026     CLD     V.01-06: macos-x64 - Intel macOS 12 on our own Mac (runner DMN-MacOs), pushes and manual runs
 #                               of SysMan-One/mbus-gw-t2r only: StarLet, yaLIBCFG, the gateway, ctest, the pool, the field
-#                               reports and the control channel (no libmosquitto there: no MQTT).
+#                               reports, the control channel, the MQTT channel (mosquitto v2.0.20 built in the job).
 #--
 
 name: ci
@@ -41,6 +41,8 @@ env:
   STARLET_REPO: "https://gitlab.com/SysMan-One/utility_routines.git"
   YALIBCFG_REPO: "https://github.com/SysMan-One/yaLIBCFG.git"
   YALIBCFG_TAG: "X.01-04"
+  MOSQUITTO_REPO: "https://github.com/eclipse-mosquitto/mosquitto.git"
+  MOSQUITTO_TAG: "v2.0.20"                                        # macos-x64: built there
 
 jobs:
   build-test:
@@ -144,7 +146,7 @@ jobs:
           if-no-files-found: ignore
 
   # Intel macOS 12 on our own Mac (runner DMN-MacOs, user ghrunner): pushes and manual runs of this repository only -
-  # the code of a pull request from another fork never runs on it. No libmosquitto there: the MQTT channel is not built.
+  # the code of a pull request from another fork never runs on it. mosquitto is built from its tag (no packages there).
   macos-x64:
     if: github.repository == 'SysMan-One/mbus-gw-t2r' && github.event_name != 'pull_request'
     runs-on: [self-hosted, macOS, X64, dmn-macos]
@@ -171,10 +173,22 @@ jobs:
           cmake --build "$RUNNER_TEMP/yalibcfg-build" -j "$(sysctl -n hw.ncpu)"
           cmake --install "$RUNNER_TEMP/yalibcfg-build"
 
+      - name: Build mosquitto (libmosquitto, the broker and its clients for the MQTT test)
+        run: |
+          rm -rf "$RUNNER_TEMP/mosq"*
+          git clone --depth 1 --branch "$MOSQUITTO_TAG" "$MOSQUITTO_REPO" "$RUNNER_TEMP/mosq-src"
+          git -C "$RUNNER_TEMP/mosq-src" log -1 --format='mosquitto: %H %cd'
+          cmake -S "$RUNNER_TEMP/mosq-src" -B "$RUNNER_TEMP/mosq-build" -DCMAKE_BUILD_TYPE=Release -DWITH_TLS=OFF \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWITH_LIB_CPP=OFF -DWITH_SRV=OFF \
+            -DWITH_CJSON=OFF -DDOCUMENTATION=OFF -DWITH_STATIC_LIBRARIES=OFF -DCMAKE_INSTALL_RPATH="@loader_path/../lib" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mosq/usr"
+          cmake --build "$RUNNER_TEMP/mosq-build" -j "$(sysctl -n hw.ncpu)"
+          cmake --install "$RUNNER_TEMP/mosq-build"
+
       - name: Build the gateway
         run: |
           rm -rf build
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet;$RUNNER_TEMP/yalibcfg" -DT2R_MQTT=OFF
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/starlet;$RUNNER_TEMP/yalibcfg;$RUNNER_TEMP/mosq/usr" -DT2R_MQTT=ON
           cmake --build build -j "$(sysctl -n hw.ncpu)"
           file build/mbusgw-t2r build/mbus-ctl
           out=$(build/mbusgw-t2r 2>&1 || true)
@@ -189,6 +203,9 @@ jobs:
           python3 tests/pool_func_test.py build/mbusgw-t2r --workers 2 --clients 8 --requests 20
           python3 tests/pool_func_test.py build/mbusgw-t2r --workers 2 --clients 8 --requests 20 --dead 6 --max-sec 20
           python3 tests/pool_func_test.py build/mbusgw-t2r --clients 4 --requests 10 --abandon 8
+
+      - name: Test the MQTT channel (tests/mqtt_func_test.py, the broker built above)
+        run: python3 tests/mqtt_func_test.py build "$RUNNER_TEMP/mosq/usr"
 
       - name: Test the field reports (tests/issues_test.py)
         run: python3 tests/issues_test.py --gw build/mbusgw-t2r all

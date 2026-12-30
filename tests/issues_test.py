@@ -846,7 +846,9 @@ def t_adu():
             dc = 0.0
         other = ask(bytes([1, 3]) + struct.pack('>HH', 0, 1))
         sk.close()
-        res &= report('adu/noread', stalled and len(th) >= 3 and not bad and not in_send and dc < 0.5 and other is not None and other[:5] == bytes([1, 3, 2, 0x12, 0x34]),
+        # macOS grows the socket buffers by itself (SO_RCVBUF 4096 is no limit there): the client may still be served
+        # after 60 s - what counts is the other client of the line and no thread held in send()
+        res &= report('adu/noread', (stalled or sys.platform == 'darwin') and len(th) >= 3 and not bad and not in_send and dc < 0.5 and other is not None and other[:5] == bytes([1, 3, 2, 0x12, 0x34]),
                       f'{"" if proc else "(no /proc: threads and CPU not checked) "}'
                       f'stalled {stalled}, {len(th)} threads seen (3+ expected: /proc readable), BADPROTO/NETPOLLEV/PDUSHORT {bad}, '
                       f'{sent} octets of requests taken, {sl.answered} served, threads in send(): {len(in_send)} (0 expected), CPU {dc:.2f} s in 3 s, '
